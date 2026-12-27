@@ -704,14 +704,14 @@ export class Editor extends EventTarget {
         }
     }
 
-    toSVG() {
+    toSVG(transparent = false) {
         const { width, height, background } = this.page, c = this.canvas, view = c.viewportTransform
         const selected = this.selected
         c.discardActiveObject()
         c.viewportTransform = [1, 0, 0, 1, 0, 0]
         try {
             const svg = c.toSVG({ width, height, viewBox: { x: 0, y: 0, width, height } })
-            return background ? svg.replace("</defs>", `</defs>\n<rect width="${width}" height="${height}" fill="${background}"/>`) : svg
+            return background && !transparent ? svg.replace("</defs>", `</defs>\n<rect width="${width}" height="${height}" fill="${background}"/>`) : svg
         } finally {
             c.setViewportTransform(view)
             this.select(selected)

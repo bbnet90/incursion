@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src data: blob:">
+<title>Design Studio</title>
+<style>/*FONTS*//*CSS*/</style>
+</head>
+<body>
+<header id="top"></header>
+<main>
+  <nav id="rail"></nav>
+  <aside id="panel"></aside>
+  <section id="stage">
+    <div id="bar" role="toolbar"></div>
+    <div id="holder"><canvas id="canvas"></canvas></div>
+    <div id="view" role="toolbar"></div>
+  </section>
+</main>
+<div id="drop" hidden></div>
+<div id="toast" role="status" aria-live="polite"></div>
+<input id="photos" type="file" accept="image/*" multiple hidden>
+<input id="project" type="file" accept=".json,application/json" hidden>
+<script>/*JS*/</script>
+</body>
+</html>
