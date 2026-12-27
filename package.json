@@ -10,7 +10,20 @@
   },
   "license": "MIT",
   "devDependencies": {
+    "@fontsource/archivo-black": "^6.0.0",
+    "@fontsource/bebas-neue": "^6.0.0",
+    "@fontsource/caveat": "^6.0.1",
+    "@fontsource/dm-serif-display": "^6.0.0",
+    "@fontsource/inter": "^6.0.1",
+    "@fontsource/lora": "^6.0.1",
+    "@fontsource/oswald": "^6.0.1",
+    "@fontsource/pacifico": "^6.0.1",
+    "@fontsource/playfair-display": "^6.0.1",
+    "@fontsource/poppins": "^6.0.0",
+    "@fontsource/space-grotesk": "^6.0.1",
+    "esbuild": "^0.28.2",
     "fabric": "^7.4.0",
+    "lucide-static": "^1.96.0",
     "playwright": "^1.66.1"
   }
 }
