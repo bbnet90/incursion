@@ -1,0 +1,392 @@
+// Uses the built app like a person: real mouse and keyboard in Firefox.
+import test, { after, before, beforeEach } from "node:test"
+import assert from "node:assert/strict"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { firefox } from "playwright"
+
+const file = "file://" + new URL("../dist/tasarim-atolyesi.html", import.meta.url).pathname
+let browser, page, dir, errors
+
+before(async () => { browser = await firefox.launch(); dir = await mkdtemp(join(tmpdir(), "atolye-")) })
+after(async () => { await browser.close(); await rm(dir, { recursive: true, force: true }) })
+beforeEach(async () => {
+    await page?.context().close()
+    page = await (await browser.newContext({ viewport: { width: 1300, height: 850 }, colorScheme: "light", acceptDownloads: true })).newPage()
+    errors = []
+    page.on("pageerror", e => errors.push(e.message))
+    page.on("console", m => m.type() === "error" && errors.push(m.text()))
+    page.on("request", r => /^https?:/.test(r.url()) && errors.push("network: " + r.url()))
+    await page.goto(file)
+    await page.waitForSelector("html[data-ready]")
+})
+// The mouse sits on whole screen pixels, so page positions can be about 2 off.
+const near = (actual, expected, message) => {
+    assert.equal(actual.length, expected.length)
+    actual.forEach((v, i) => assert.ok(typeof expected[i] === "number" ? Math.abs(v - expected[i]) <= 3 : v === expected[i], `${message ?? ""} ${actual} / ${expected}`))
+}
+const clean = () => assert.deepEqual(errors, [])
+
+const run = (fn, arg) => page.evaluate(fn, arg)
+const objects = () => run(() => studio.editor.snapshot().objects.map(o => ({ ...o, src: undefined, path: undefined })))
+const settle = () => run(async () => { await new Promise(r => setTimeout(r, 420)); await studio.editor.busy })
+// Page coordinates -> screen
+const at = (x, y) => run(([x, y]) => {
+    const v = studio.editor.canvas.viewportTransform, r = document.getElementById("holder").getBoundingClientRect()
+    return [r.left + x * v[0] + v[4], r.top + y * v[3] + v[5]]
+}, [x, y])
+async function drag(points, options = {}) {
+    await page.mouse.move(...await at(...points[0]))
+    await page.mouse.down(options)
+    for (const p of points.slice(1)) await page.mouse.move(...await at(...p), { steps: 6 })
+    await page.mouse.up(options)
+    await page.waitForTimeout(120)
+}
+const click = async (x, y, options) => page.mouse.click(...await at(x, y), options)
+const pixel = (x, y, options = {}) => run(([x, y, o]) => [...studio.editor.render(o).getContext("2d").getImageData(x, y, 1, 1).data], [x, y, options])
+const use = (name, options = {}) => run(([n, o]) => { Object.assign(studio.tools.options, o); studio.tools.use(n) }, [name, options])
+const panel = name => page.locator("#rail button", { hasText: name }).click()
+// A rectangle from the real drawing tool
+async function rect(x, y, w, h, color = "#ff0000") {
+    await use("shape", { shape: "rect", color1: color, fill: true, outline: false })
+    await drag([[x, y], [x + w, y + h]])
+}
+const png = (w, h, draw) => run(([w, h, draw]) => {
+    const c = document.createElement("canvas"); c.width = w; c.height = h
+    new Function("g", draw)(c.getContext("2d"))
+    return c.toDataURL()
+}, [w, h, draw])
+
+test("a shape is drawn where the mouse was and can be grabbed at once", async () => {
+    await rect(200, 300, 240, 160)
+    let [o] = await objects()
+    near([o.left, o.top, o.width, o.height], [200, 300, 240, 160])
+    assert.deepEqual(await pixel(320, 380), [255, 0, 0, 255])
+    await use("select")
+    await run(() => { studio.editor.snapping = false })
+    await drag([[320, 380], [500, 600]])
+    ;[o] = await objects()
+    assert.ok(Math.abs(o.left - 380) < 5 && Math.abs(o.top - 520) < 5, `${o.left} ${o.top}`)
+    await page.keyboard.press("Control+z")
+    await settle()
+    near([(await objects())[0].left], [200])
+    await page.keyboard.press("Control+y")
+    await settle()
+    assert.ok((await objects())[0].left > 370)
+    clean()
+})
+
+test("shapes drawn right to left and with Shift", async () => {
+    await use("shape", { shape: "righttriangle" })
+    await drag([[600, 600], [400, 500]])
+    const [o] = await objects()
+    near([o.left, o.top, o.flipX, o.flipY], [400, 500, true, true])
+    await use("shape", { shape: "oval" })
+    await page.keyboard.down("Shift")
+    await drag([[100, 100], [300, 180]])
+    await page.keyboard.up("Shift")
+    const c = (await objects())[1]
+    assert.ok(Math.abs(c.width - c.height) < 1)
+    clean()
+})
+
+test("every brush leaves one object of the chosen colour under the line", async () => {
+    let n = 0
+    for (const brush of ["pencil", "brush", "calligraphy", "marker", "crayon", "spray", "watercolor"]) {
+        await use("draw", { brush, size: 40, color1: "#0000ff" })
+        const y = 100 + n * 130
+        await drag([[200, y], [500, y], [800, y]])
+        n++
+        assert.equal((await objects()).length, n, brush)
+        const o = (await objects())[n - 1], h = o.height * o.scaleY
+        assert.ok(o.top > y - 45 && o.top + h < y + 65, `${brush} ${o.top} ${h}`)
+        const blue = await run(y => {
+            const d = studio.editor.render().getContext("2d").getImageData(300, y - 15, 300, 30).data
+            let k = 0
+            for (let i = 0; i < d.length; i += 4) if (d[i + 2] > d[i] + 20) k++
+            return k / (d.length / 4)
+        }, y)
+        assert.ok(blue > .08, `${brush} ${blue}`)
+    }
+    clean()
+})
+
+test("the bucket fills a closed drawing, recolours shapes and colours the empty page", async () => {
+    await use("fill", { color1: "#ffee00" })
+    await click(500, 500)
+    await settle()
+    assert.deepEqual(await pixel(5, 5), [255, 238, 0, 255])
+    assert.equal((await objects()).length, 0)
+    await use("draw", { brush: "pencil", size: 14, color1: "#000000" })
+    await drag([[200, 200], [600, 200], [600, 600], [200, 600], [200, 200]])
+    await use("fill", { color1: "#00aa00" })
+    await click(400, 400)
+    await settle()
+    assert.deepEqual(await pixel(400, 400), [0, 170, 0, 255])
+    assert.deepEqual(await pixel(800, 800), [255, 238, 0, 255])
+    assert.deepEqual((await objects()).map(o => o.kind), ["stroke", "fill"])
+    await click(400, 400, { button: "right" })
+    await settle()
+    assert.deepEqual(await pixel(400, 400), [255, 255, 255, 255], "right button uses colour 2")
+    await rect(700, 700, 100, 100)
+    await use("fill", { color1: "#123456" })
+    await click(750, 750)
+    assert.equal((await objects()).at(-1).fill, "#123456")
+    clean()
+})
+
+test("the eraser removes drawings but leaves shapes alone until told otherwise", async () => {
+    await rect(300, 300, 400, 200)
+    await use("draw", { brush: "brush", size: 30, color1: "#0000ff" })
+    await drag([[100, 400], [900, 400]])
+    await use("erase", { size: 60 })
+    await drag([[500, 340], [500, 460]])
+    await settle()
+    assert.deepEqual(await pixel(500, 400), [255, 0, 0, 255], "stroke gone, shape still there")
+    assert.deepEqual(await pixel(200, 400), [0, 0, 255, 255])
+    assert.equal((await objects()).length, 2)
+    await use("erase", { size: 60, eraseAll: true })
+    await drag([[500, 340], [500, 460]])
+    await settle()
+    assert.deepEqual(await pixel(500, 400), [255, 255, 255, 255])
+    assert.deepEqual(await pixel(350, 330), [255, 0, 0, 255])
+    clean()
+})
+
+test("colour picker takes the colour and returns to drawing", async () => {
+    await rect(300, 300, 200, 200, "#c86432")
+    await panel("Draw")
+    await page.keyboard.press("i")
+    await click(400, 400)
+    assert.equal(await run(() => studio.tools.options.color1), "#c86432")
+    assert.equal(await run(() => studio.tools.name), "draw")
+    clean()
+})
+
+test("layer mode: off by default, on it protects every other object", async () => {
+    await rect(100, 100, 200, 200)
+    await rect(500, 500, 200, 200, "#00ff00")
+    assert.equal(await run(() => studio.editor.layerMode), false)
+    await panel("Layers")
+    await page.getByLabel("Layer mode").check()
+    await page.locator(".layer .name").nth(1).click()
+    await drag([[600, 600], [800, 800]])
+    let list = await objects()
+    near([list[1].left], [500], "the other layer does not move")
+    await run(() => { studio.editor.snapping = false })
+    await drag([[200, 200], [250, 230]])
+    list = await objects()
+    assert.ok(Math.abs(list[0].left - 150) < 5)
+    await use("erase", { size: 80 })
+    await drag([[520, 520], [680, 680]])
+    await settle()
+    assert.deepEqual(await pixel(600, 600), [0, 255, 0, 255], "eraser only touches the chosen layer")
+    await use("select")
+    await page.getByLabel("Layer mode").uncheck()
+    await drag([[600, 600], [650, 640]])
+    assert.ok(Math.abs((await objects())[1].left - 550) < 5)
+    clean()
+})
+
+test("hide, lock and reorder from the list", async () => {
+    await rect(100, 100, 300, 300)
+    await rect(200, 200, 300, 300, "#0000ff")
+    await use("select")
+    await panel("Layers")
+    await page.locator(".layer").first().getByRole("button", { name: "Hide" }).click()
+    assert.deepEqual(await pixel(300, 300), [255, 0, 0, 255])
+    await page.waitForTimeout(120)
+    await page.locator(".layer").first().getByRole("button", { name: "Show" }).click()
+    await page.waitForTimeout(120)
+    await page.locator(".layer").first().getByRole("button", { name: "One step down" }).click()
+    assert.deepEqual(await pixel(300, 300), [255, 0, 0, 255])
+    await page.waitForTimeout(120)
+    await page.locator(".layer").first().getByRole("button", { name: "Lock", exact: true }).click()
+    await drag([[150, 150], [400, 400]])
+    near([(await objects())[1].left], [100])
+    clean()
+})
+
+test("a see-through PNG stays see-through on the page and in the download", async () => {
+    const src = await png(200, 200, "g.fillStyle='#ff00ff';g.beginPath();g.arc(100,100,60,0,7);g.fill()")
+    const path = join(dir, "ring.png")
+    await writeFile(path, Buffer.from(src.split(",")[1], "base64"))
+    await panel("Photos")
+    await page.setInputFiles("#photos", path)
+    await page.waitForFunction(() => studio.editor.objects.length === 1)
+    assert.deepEqual(await pixel(540, 540), [255, 0, 255, 255])
+    assert.deepEqual(await pixel(450, 450), [255, 255, 255, 255])
+    assert.equal((await pixel(450, 450, { transparent: true }))[3], 0)
+    await page.locator("#top .main").click()
+    await page.getByLabel("See-through background").check()
+    const [d] = await Promise.all([page.waitForEvent("download"), page.locator(".pop .main").click()])
+    const saved = "data:image/png;base64," + (await readFile(await d.path())).toString("base64")
+    const info = await run(async src => {
+        const i = new Image(); i.src = src; await i.decode()
+        const c = document.createElement("canvas"); c.width = i.width; c.height = i.height
+        const g = c.getContext("2d"); g.drawImage(i, 0, 0)
+        return [i.width, i.height, g.getImageData(5, 5, 1, 1).data[3], g.getImageData(540, 540, 1, 1).data[0]]
+    }, saved)
+    assert.deepEqual(info, [1080, 1080, 0, 255])
+    clean()
+})
+
+test("downloads do not depend on zoom, selection or grid", async () => {
+    await rect(100, 100, 200, 200)
+    await run(() => { studio.editor.setPage({ grid: true }); studio.editor.zoomTo(3) })
+    const size = await run(() => { const c = studio.editor.render({ scale: 2 }); return [c.width, c.height, ...c.getContext("2d").getImageData(300, 300, 1, 1).data, ...c.getContext("2d").getImageData(195, 300, 1, 1).data] })
+    assert.deepEqual(size, [2160, 2160, 255, 0, 0, 255, 255, 255, 255, 255])
+    assert.ok(Math.abs(await run(() => studio.editor.zoom) - 3) < .01)
+    for (const type of ["JPG", "SVG"]) {
+        await page.locator("#top .main").click()
+        await page.locator(".choice button", { hasText: type }).click()
+        const [d] = await Promise.all([page.waitForEvent("download"), page.locator(".pop .main").click()])
+        assert.ok((await readFile(await d.path())).length > 300, type)
+    }
+    // Firefox opens saved WebP files itself, so the test browser reports no download: check the bytes instead.
+    const webp = await run(() => new Promise(r => studio.editor.render().toBlob(async b => r([b.type, new TextDecoder().decode(new Uint8Array(await b.arrayBuffer()).slice(8, 12))]), "image/webp")))
+    assert.deepEqual(webp, ["image/webp", "WEBP"])
+    clean()
+})
+
+test("crop, undo crop, and cropping a flipped photo keeps the same picture", async () => {
+    const src = await png(400, 200, "g.fillStyle='#ff0000';g.fillRect(0,0,200,200);g.fillStyle='#0000ff';g.fillRect(200,0,200,200)")
+    for (const flip of [false, true]) {
+        await run(async ([src, flip]) => {
+            const { editor } = studio
+            editor.canvas.remove(...editor.objects)
+            const o = await editor.image(src, { left: 300, top: 300, flipX: flip })
+            editor.add(o)
+            studio.tools.startCrop(o)
+        }, [src, flip])
+        await drag([[700, 400], [500, 400]])
+        await page.keyboard.press("Enter")
+        await page.waitForTimeout(100)
+        const o = (await objects())[0]
+        assert.ok(Math.abs(o.width - 200) < 5 && Math.abs(o.left - 300) < 2, `${o.width} ${o.left}`)
+        assert.deepEqual(await pixel(400, 400), flip ? [0, 0, 255, 255] : [255, 0, 0, 255])
+        assert.deepEqual(await pixel(600, 400), [255, 255, 255, 255])
+    }
+    await page.keyboard.press("Control+z")
+    await settle()
+    assert.equal((await objects())[0].width, 400)
+    clean()
+})
+
+test("cutting out by hand keeps only the inside", async () => {
+    const src = await png(400, 400, "g.fillStyle='#008800';g.fillRect(0,0,400,400)")
+    await run(async src => { const o = await studio.editor.image(src, { left: 300, top: 300 }); studio.editor.add(o); studio.tools.startCutOut(o) }, src)
+    await drag([[400, 400], [600, 400], [600, 600], [400, 600], [400, 410]])
+    await settle()
+    assert.deepEqual(await pixel(500, 500), [0, 136, 0, 255])
+    assert.deepEqual(await pixel(330, 330), [255, 255, 255, 255])
+    clean()
+})
+
+test("text: add, type, style, resize, and the panel bar follows", async () => {
+    await panel("Text")
+    await page.getByRole("button", { name: "Add a heading" }).click()
+    await page.waitForFunction(() => studio.editor.objects.length === 1)
+    await run(() => { const o = studio.editor.objects[0]; o.enterEditing(); o.selectAll() })
+    await page.keyboard.type("Merhaba ğüşiöç İI")
+    await page.keyboard.press("Escape")
+    await settle()
+    let [o] = await objects()
+    assert.equal(o.text, "Merhaba ğüşiöç İI")
+    await run(() => studio.editor.select([studio.editor.objects[0]]))
+    await page.locator("#bar").getByRole("button", { name: "Italic" }).click()
+    await page.locator("#bar input[type=number]").fill("60")
+    await page.locator("#bar select").selectOption("Pacifico")
+    await settle()
+    ;[o] = await objects()
+    assert.deepEqual([o.fontStyle, o.fontSize, o.fontFamily], ["italic", 60, "Pacifico"])
+    clean()
+})
+
+test("copy, paste, duplicate, group, ungroup and align keep positions right", async () => {
+    await rect(100, 100, 100, 100)
+    await rect(400, 300, 100, 100, "#00ff00")
+    await use("select")
+    await page.keyboard.press("Control+a")
+    await page.keyboard.press("Control+g")
+    let list = await objects()
+    assert.equal(list.length, 1)
+    assert.deepEqual(await pixel(450, 350), [0, 255, 0, 255])
+    await page.keyboard.press("Control+z")
+    await settle()
+    assert.equal((await objects()).length, 2)
+    near((await objects()).map(o => o.left), [100, 400])
+    await page.keyboard.press("Control+a")
+    await run(() => studio.editor.align("top"))
+    near((await objects()).map(o => o.top), [100, 100])
+    await page.keyboard.press("Control+d")
+    await page.waitForFunction(() => studio.editor.objects.length === 4)
+    list = await objects()
+    assert.equal(new Set(list.map(o => o.uid)).size, 4)
+    near(list.map(o => o.left), [100, 400, 122, 422])
+    await page.keyboard.press("Delete")
+    assert.equal((await objects()).length, 2)
+    clean()
+})
+
+test("project file and autosave bring everything back; a bad file changes nothing", async () => {
+    const src = await png(50, 50, "g.fillStyle='#ff0000';g.fillRect(0,0,50,50)")
+    await run(async src => { studio.editor.add(await studio.editor.image(src, { left: 10, top: 10 })) }, src)
+    await rect(300, 300, 100, 100, "#0000ff")
+    const before = await objects()
+    const [d] = await Promise.all([page.waitForEvent("download"), page.keyboard.press("Control+s")])
+    const saved = join(dir, "design.json")
+    await writeFile(saved, await readFile(await d.path()))
+    await page.waitForTimeout(1100)
+    await page.reload()
+    await page.waitForSelector("html[data-ready]")
+    assert.deepEqual(await objects(), before, "autosave")
+    await run(() => { studio.editor.select(studio.editor.objects); studio.editor.remove() })
+    await page.setInputFiles("#project", saved)
+    await page.waitForFunction(() => studio.editor.objects.length === 2)
+    assert.deepEqual(await objects(), before, "file")
+    const bad = join(dir, "bad.json")
+    await writeFile(bad, '{"app":"other"}')
+    await page.setInputFiles("#project", bad)
+    await page.waitForTimeout(200)
+    assert.match(await page.locator("#toast").textContent(), /not a design/)
+    assert.equal((await objects()).length, 2)
+    clean()
+})
+
+test("polygon and free select", async () => {
+    await use("polygon", { color1: "#ff0000", fill: true })
+    for (const p of [[200, 200], [600, 200], [400, 600]]) { await click(...p); await page.waitForTimeout(350) }
+    await click(202, 201)
+    assert.equal((await objects()).length, 1)
+    assert.deepEqual(await pixel(400, 300), [255, 0, 0, 255])
+    await rect(700, 700, 100, 100)
+    await use("lasso")
+    await drag([[150, 150], [650, 150], [650, 650], [150, 650]])
+    assert.equal(await run(() => studio.editor.selected.length), 1)
+    clean()
+})
+
+test("ready designs fit on their page", async () => {
+    const n = await page.locator(".card").count()
+    assert.equal(n, 12)
+    for (let i = 0; i < n; i++) {
+        await page.locator(".card").nth(i).click()
+        await page.waitForTimeout(150)
+        const bad = await run(() => {
+            const { editor } = studio, texts = editor.objects.filter(o => o.text), out = []
+            for (const o of texts) {
+                const wide = Math.max(...o.__lineWidths), r = o.getBoundingRect()
+                if (wide > o.width + 2 || r.left < 0 || r.top < 0 || r.left + r.width > editor.page.width + 2 || r.top + r.height > editor.page.height + 2) out.push(o.text)
+                for (const q of texts) if (q !== o) {
+                    const s = q.getBoundingRect()
+                    if (r.left < s.left + s.width && s.left < r.left + r.width && r.top < s.top + s.height * .9 && s.top < r.top + r.height * .9) out.push("overlap: " + o.text + " / " + q.text)
+                }
+            }
+            return out
+        })
+        assert.deepEqual(bad, [], await page.locator(".card span").nth(i).textContent())
+    }
+    clean()
+})

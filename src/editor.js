@@ -108,7 +108,7 @@ export class Editor extends EventTarget {
         this.holder = holder
         this.canvas = new PageCanvas(element, {
             preserveObjectStacking: true, controlsAboveOverlay: true, stopContextMenu: true,
-            fireRightClick: false, selectionColor: "rgba(11,122,92,.10)", selectionBorderColor: "#0b7a5c",
+            fireRightClick: true, fireMiddleClick: true, selectionColor: "rgba(11,122,92,.10)", selectionBorderColor: "#0b7a5c",
             selectionKey: ["shiftKey", "ctrlKey", "metaKey"], targetFindTolerance: 6, renderOnAddRemove: false
         })
         this.canvas.page = this.page = { width: 1080, height: 1080, background: "#ffffff", grid: false }

@@ -64,6 +64,7 @@ export class Tools {
         if (this.crop) this.cancelCrop()
         this.points = null
         this.#clear()
+        this.before = this.name
         this.name = name
         this.editor.setInteractive(name === "select")
         const cursors = { select: "default", text: "text", pan: "grab", zoom: "zoom-in" }
@@ -543,7 +544,7 @@ export class Tools {
         const pixel = el.getContext("2d").getImageData(Math.floor(p.x), Math.floor(p.y), 1, 1).data
         this.options[second ? "color2" : "color1"] = pixel[3] ? hex(pixel) : "#ffffff"
         this.editor.emit("options")
-        if (!second) this.use(this.before && this.before !== "pick" ? this.before : "select")
+        if (!second) this.use(this.before)
     }
 
     // ---- crop ----

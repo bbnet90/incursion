@@ -27,13 +27,13 @@ export const DESIGNS = [
     { name: "Big sale", width: 1080, height: 1080, background: "#ffd21f", items: [
         shape("star6", 610, 40, 430, 430, "#e4002b", { angle: 0 }),
         text("-50%", 640, 190, 370, 122, "#ffffff", "Archivo Black", { align: "center" }),
-        text("BIG\nWEEKEND\nSALE", 70, 420, 960, 178, "#141414", "Archivo Black", { line: .95 }),
+        text("BIG\nWEEKEND\nSALE", 70, 440, 960, 146, "#141414", "Archivo Black", { line: .95 }),
         shape("rect", 76, 990, 928, 8, "#141414"),
         text("Friday to Sunday, in store and online", 76, 925, 928, 36, "#141414", "Poppins")
     ] },
     { name: "Quote", width: 1080, height: 1080, background: "#1d2a44", items: [
-        text("“", 80, 40, 300, 420, "#f28f79", "Playfair Display", { bold: true }),
-        text("Small steps every day become a long way.", 110, 350, 860, 98, "#fdf6ee", "Playfair Display", { line: 1.2 }),
+        text("“", 80, 60, 300, 300, "#f28f79", "Playfair Display", { bold: true }),
+        text("Small steps every day become a long way.", 110, 400, 860, 92, "#fdf6ee", "Playfair Display", { line: 1.2 }),
         shape("rect", 112, 860, 120, 6, "#f28f79"),
         text("your name", 112, 890, 700, 40, "#b9c4da", "Lora")
     ] },
@@ -46,15 +46,15 @@ export const DESIGNS = [
         shape("arrow-up", 490, 1540, 100, 130, "#5b2bd6")
     ] },
     { name: "Story: countdown", width: 1080, height: 1920, background: "#0f1115", items: [
-        text("3", 90, 260, 900, 1000, "#ff5a36", "Bebas Neue", { align: "center" }),
-        text("DAYS TO GO", 90, 1250, 900, 150, "#ffffff", "Bebas Neue", { align: "center" }),
-        text("Something new is coming. Stay close.", 190, 1440, 700, 48, "#a8adb8", "Inter", { align: "center", line: 1.4 }),
+        text("3", 90, 200, 900, 940, "#ff5a36", "Bebas Neue", { align: "center" }),
+        text("DAYS TO GO", 90, 1270, 900, 150, "#ffffff", "Bebas Neue", { align: "center" }),
+        text("Something new is coming. Stay close.", 190, 1470, 700, 48, "#a8adb8", "Inter", { align: "center", line: 1.4 }),
         shape("rect", 90, 150, 900, 10, "#ff5a36")
     ] },
     { name: "Event poster", width: 2480, height: 3508, background: "#f7f3ea", items: [
         shape("oval", 1040, 620, 1720, 1720, "#ff6b3d"),
         shape("rect", 0, 2160, 2480, 1348, "#17324d"),
-        text("SUMMER\nNIGHTS", 160, 180, 2160, 560, "#17324d", "Archivo Black", { line: .92 }),
+        text("SUMMER\nNIGHTS", 160, 180, 2160, 440, "#17324d", "Archivo Black", { line: .92 }),
         text("Open air music", 170, 1420, 1500, 200, "#17324d", "Pacifico"),
         text("21 June\n19:00", 170, 2360, 1100, 250, "#ffffff", "Oswald", { bold: true, line: 1.1 }),
         text("City park, main stage\nFree entry", 1330, 2400, 1000, 110, "#ffd9c9", "Oswald", { line: 1.4 })
