@@ -110,3 +110,11 @@ test("align, distribute, angle and fit", () => {
     assert.deepEqual({ ...S.fitRect(400, 200, 100, 100) }, { width: 100, height: 50, scale: .25 })
     assert.equal(S.fitRect(10, 10, 100, 100).scale, 1)
 })
+
+test("both languages have the same words", async () => {
+    const { t, setLanguage, words } = await import("../src/i18n.js")
+    const own = Object.keys(words.en).filter(k => !(k in words.tr))
+    assert.deepEqual(own, [])
+    setLanguage("tr"); assert.equal(t("saved", "a.png"), "Kaydedildi: a.png")
+    setLanguage("nope"); assert.equal(t("undo"), "Geri al")
+})

@@ -1,7 +1,7 @@
 // Buttons, panels and the bar of the selected object.
 import { FabricImage, Group, IText, Path, Shadow } from "fabric"
 import { FONTS, SYSTEM_FONTS } from "./fonts.js"
-import { language, t } from "./i18n.js"
+import { language, setLanguage, t } from "./i18n.js"
 import { icon } from "./icons.js"
 import { SHAPES, shapePath } from "./shapes.js"
 import { fitRect } from "./snap.js"
@@ -204,6 +204,7 @@ export function startUI(editor, tools) {
             button("folder-open", t("openProject"), () => $("project").click(), { text: "word" }),
             button("save", t("saveProject"), saveProject, { text: "word" }),
             undo, redo, title, help,
+            h("button", { class: "icon", type: "button", title: language() === "en" ? "Türkçe" : "English", "aria-label": language() === "en" ? "Türkçe" : "English", onclick: () => changeLanguage(language() === "en" ? "tr" : "en") }, svg("languages"), language() === "en" ? "TR" : "EN"),
             button(dark ? "sun" : "moon", t(dark ? "light" : "dark"), () => setTheme(dark ? "light" : "dark")), down)
         Object.assign(drawTop, { undo, redo })
         history()
@@ -212,6 +213,25 @@ export function startUI(editor, tools) {
     function history() {
         drawTop.undo.disabled = !editor.canUndo
         drawTop.redo.disabled = !editor.canRedo
+    }
+
+    function changeLanguage(code) {
+        setLanguage(code)
+        try { localStorage.setItem("language", code) } catch { /* private window */ }
+        closePopup()
+        thumbs?.forEach((card, i) => { card.lastChild.textContent = t(DESIGNS[i].name) })
+        drawAll()
+    }
+
+    function drawAll() {
+        document.documentElement.lang = language()
+        document.title = t("appName")
+        $("drop").textContent = t("dropHere")
+        drawTop()
+        drawRail()
+        drawPanel()
+        drawView()
+        drawBar()
     }
 
     function setTheme(theme) {
@@ -225,14 +245,14 @@ export function startUI(editor, tools) {
     // ---- download ----
     function downloadBox() {
         const box = h("div")
-        const draw = () => box.replaceChildren(
+        const draw = () => box.replaceChildren(...[
             h("h2", {}, t("fileType")),
             h("div", { class: "choice" }, ["png", "jpg", "webp", "svg"].map(type => h("button", { type: "button", "aria-pressed": String(state.type === type), onclick: () => { state.type = type; draw() } }, type.toUpperCase(), h("small", {}, t(type + "Hint"))))),
             state.type !== "svg" && slider(t("scale"), state.scale, .5, 3, .5, v => { state.scale = v }, v => `${Math.round(editor.page.width * v)} × ${Math.round(editor.page.height * v)}`),
             ["jpg", "webp"].includes(state.type) && slider(t("quality"), state.quality, 30, 100, 1, v => { state.quality = v }),
             state.type !== "jpg" && check(t("transparent"), state.transparent, v => { state.transparent = v }),
             h("button", { class: "main wide", type: "button", style: "margin-top:12px", onclick: download }, svg("download"), t("download")),
-            h("button", { class: "plain wide", type: "button", style: "margin-top:8px", onclick: copyImage }, svg("clipboard"), t("copyImage")))
+            h("button", { class: "plain wide", type: "button", style: "margin-top:8px", onclick: copyImage }, svg("clipboard"), t("copyImage"))].filter(Boolean))
         draw()
         return box
     }
@@ -349,7 +369,7 @@ export function startUI(editor, tools) {
         templates: () => [
             h("h2", {}, t("designs")), h("div", { class: "grid" }, thumbnails()),
             h("h2", {}, t("startBlank")),
-            h("div", { class: "sizes" }, SIZES.map(([name, w, ht]) => h("button", { type: "button", onclick: () => newPage(w, ht) }, name, h("small", {}, `${w} × ${ht}`)))),
+            h("div", { class: "sizes" }, SIZES.map(([name, w, ht]) => h("button", { type: "button", onclick: () => newPage(w, ht) }, t(name), h("small", {}, `${w} × ${ht}`)))),
             h("h2", {}, t("customSize")), sizeForm(t("create"), newPage)
         ],
         text: () => [
@@ -461,7 +481,7 @@ export function startUI(editor, tools) {
     function thumbnails() {
         thumbs ??= DESIGNS.map(design => {
             const image = h("img", { alt: "" })
-            return h("button", { class: "card", type: "button", onclick: () => useDesign(design) }, image, h("span", {}, design.name))
+            return h("button", { class: "card", type: "button", onclick: () => useDesign(design) }, image, h("span", {}, t(design.name)))
         })
         if (!thumbnails.started) { thumbnails.started = true; paintThumbs() }
         return thumbs
@@ -515,7 +535,7 @@ export function startUI(editor, tools) {
                     if (from >= 0 && from !== to) editor.moveTo(uid, from < to ? to : to + 1)
                 }
             }, h("img", { src: hidden ? "" : layerThumb(o), alt: "" }), name,
-            button("chevron-up", t("up"), () => move(o, 1)), button("chevron-down", t("down"), () => move(o, -1)),
+            h("span", { class: "steps" }, button("chevron-up", t("up"), () => move(o, 1)), button("chevron-down", t("down"), () => move(o, -1))),
             button(hidden ? "eye-off" : "eye", t(hidden ? "show" : "hide"), () => editor.toggle(o.uid, "visible")),
             button(o.userLocked ? "lock" : "lock-open", t(o.userLocked ? "unlock" : "lock"), () => editor.toggle(o.uid, "userLocked")))
             return row
@@ -540,8 +560,9 @@ export function startUI(editor, tools) {
     function drawBar() {
         const bar = $("bar"), o = editor.active
         // Keep the control that is being used: a slider or colour window must not disappear.
-        if (bar.contains(document.activeElement) && document.activeElement.matches("input, select") && drawBar.uid === (o?.uid ?? "many") && o) return
+        if (bar.contains(document.activeElement) && document.activeElement.matches("input, select") && drawBar.language === language() && drawBar.uid === (o?.uid ?? "many") && o) return
         drawBar.uid = o?.uid ?? "many"
+        drawBar.language = language()
         const gap = () => h("span", { class: "gap" })
         if (tools.crop) {
             bar.replaceChildren(h("button", { class: "main", type: "button", onclick: () => tools.applyCrop() }, svg("check"), t("done")), h("button", { class: "icon", type: "button", onclick: () => tools.cancelCrop() }, t("cancel")), gap(),
@@ -609,7 +630,7 @@ export function startUI(editor, tools) {
         const act = (name, label, run) => button(name, label, run)
         return [
             h("h2", {}, t("arrange")), h("div", { class: "row" }, [["bring-to-front", "forward", "front"], ["chevron-up", "up", "up"], ["chevron-down", "down", "down"], ["send-to-back", "backward", "back"]].map(([n, l, w]) => act(n, t(l), () => editor.order(w)))),
-            h("h2", {}, t("alignTo")), h("div", { class: "row" }, [["align-start-vertical", "left"], ["align-center-vertical", "center"], ["align-end-vertical", "right"], ["align-start-horizontal", "top"], ["align-center-horizontal", "middle"], ["align-end-horizontal", "bottom"]].map(([n, m]) => act(n, t(m), () => editor.align(m)))),
+            h("h2", {}, t("alignTo")), h("div", { class: "row tight" }, [["align-start-vertical", "left"], ["align-center-vertical", "center"], ["align-end-vertical", "right"], ["align-start-horizontal", "top"], ["align-center-horizontal", "middle"], ["align-end-horizontal", "bottom"]].map(([n, m]) => act(n, t(m), () => editor.align(m)))),
             editor.selected.length > 2 && h("div", { class: "row", style: "justify-content:flex-start" }, act("align-horizontal-distribute-center", t("spaceX"), () => editor.distribute("x")), act("align-vertical-distribute-center", t("spaceY"), () => editor.distribute("y"))),
             h("h2", {}, t("rotate")), h("div", { class: "row", style: "justify-content:flex-start" }, act("rotate-cw", t("rotate"), () => editor.rotateBy(90)), act("flip-horizontal-2", t("flipX"), () => editor.flip("x")), act("flip-vertical-2", t("flipY"), () => editor.flip("y")))
         ]
@@ -705,12 +726,8 @@ export function startUI(editor, tools) {
     // ---- start ----
     let theme = null
     try { theme = localStorage.getItem("theme") } catch { /* private window */ }
-    document.documentElement.lang = language()
-    document.title = t("appName")
-    $("drop").textContent = t("dropHere")
-    drawRail()
-    drawPanel()
-    drawView()
+    try { setLanguage(localStorage.getItem("language")) } catch { /* private window */ }
+    drawAll()
     setTheme(theme === "dark" ? "dark" : "light")
     drawBar()
     loadDraft().then(async draft => {

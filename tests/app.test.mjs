@@ -405,6 +405,18 @@ test("polygon and free select", async () => {
     clean()
 })
 
+test("Turkish: every word is translated, and the choice is remembered", async () => {
+    await page.getByRole("button", { name: "Türkçe" }).click()
+    assert.equal(await page.title(), "Tasarım Atölyesi")
+    await page.reload()
+    await page.waitForSelector("html[data-ready]")
+    assert.deepEqual((await page.locator("#rail button").allTextContents()).map(s => s.trim()), ["Şablonlar", "Yazı", "Fotoğraf", "Şekiller", "Çizim", "Katmanlar", "Sayfa"])
+    assert.equal(await page.locator(".card span").first().textContent(), "Maç günü")
+    await page.locator("#top .main").click()
+    assert.doesNotMatch(await page.locator(".pop").textContent(), /false|undefined|null/)
+    clean()
+})
+
 test("ready designs fit on their page", async () => {
     const n = await page.locator(".card").count()
     assert.equal(n, 12)

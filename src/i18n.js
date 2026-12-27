@@ -3,8 +3,7 @@ const en = {
     appName: "Design Studio", untitled: "Untitled design",
     templates: "Templates", text: "Text", photos: "Photos", shapes: "Shapes", draw: "Draw", layers: "Layers", page: "Page",
     undo: "Undo", redo: "Redo", zoomIn: "Zoom in", zoomOut: "Zoom out", fit: "Fit page to window", dark: "Dark mode", light: "Light mode", help: "Shortcuts",
-    newDesign: "New", openProject: "Open", saveProject: "Save project", download: "Download",
-    projectHint: "Saves a file you can open and edit again later.",
+    openProject: "Open", saveProject: "Save project", download: "Download",
     // templates and page
     startBlank: "Blank page", customSize: "Custom size", width: "Width", height: "Height", create: "Create", designs: "Ready designs",
     replaceDesign: "This replaces what is on the page. You can undo it.",
@@ -35,8 +34,8 @@ const en = {
     flipX: "Flip left to right", flipY: "Flip upside down", rotate: "Rotate 90°", position: "Position", forward: "To front", backward: "To back",
     up: "One step up", down: "One step down", duplicate: "Duplicate", remove: "Delete", group: "Group", ungroup: "Ungroup",
     left: "Left", center: "Centre", right: "Right", top: "Top", middle: "Middle", bottom: "Bottom", spaceX: "Equal gaps across", spaceY: "Equal gaps down",
-    arrange: "Order", alignTo: "Align", none: "None", done: "Done", cancel: "Cancel", close: "Close",
-    original: "Free", square: "Square",
+    arrange: "Order", alignTo: "Align", done: "Done", cancel: "Cancel",
+    square: "Square",
     // download
     fileType: "File type", scale: "Size", transparent: "See-through background", copyImage: "Copy as picture", quality: "Quality",
     pngHint: "Best for most things", jpgHint: "Small file, no transparency", webpHint: "Small file for the web", svgHint: "For printing and other design apps",
@@ -57,13 +56,61 @@ const en = {
         ["Ctrl + G", "Group"], ["Ctrl + S", "Save project"], ["Delete", "Delete"], ["Arrows", "Move a little (Shift: more)"], ["Shift while drawing", "Square or circle"], ["Alt while moving", "No snapping"], ["Esc", "Cancel"]]
 }
 
-const languages = { en }
+const tr = {
+    appName: "Tasarım Atölyesi", untitled: "Adsız tasarım",
+    templates: "Şablonlar", text: "Yazı", photos: "Fotoğraf", shapes: "Şekiller", draw: "Çizim", layers: "Katmanlar", page: "Sayfa",
+    undo: "Geri al", redo: "Yinele", zoomIn: "Yakınlaştır", zoomOut: "Uzaklaştır", fit: "Sayfayı pencereye sığdır", dark: "Koyu görünüm", light: "Açık görünüm", help: "Kısayollar",
+    openProject: "Aç", saveProject: "Projeyi kaydet", download: "İndir",
+    startBlank: "Boş sayfa", customSize: "Özel boyut", width: "Genişlik", height: "Yükseklik", create: "Oluştur", designs: "Hazır tasarımlar",
+    replaceDesign: "Sayfadakilerin yerine yeni tasarım geldi. Geri alabilirsin.",
+    pageSize: "Sayfa boyutu", pageColor: "Sayfa rengi", noBackground: "Dolgusuz", helpers: "Yardımcılar", grid: "Izgara çizgileri", snap: "Kenarlara ve ortaya hizala",
+    addHeading: "Başlık ekle", addSubheading: "Alt başlık ekle", addBody: "Metin ekle", heading: "Başlık", subheading: "Alt başlık", body: "Buraya bir şey yaz",
+    textHint: "Değiştirmek için sayfadaki yazıya çift tıkla.", textStyles: "Yazı stilleri",
+    choosePhoto: "Fotoğraf seç", dropHere: "Fotoğrafları buraya bırak", photoHint: "Fotoğrafları dosyalarından sayfaya sürükleyebilir ya da Ctrl+V ile yapıştırabilirsin. Saydam PNG'ler saydam kalır.",
+    inDesign: "Bu tasarımdakiler",
+    shapeHint: "Eklemek için bir şekle tıkla ya da sayfaya sürükle. Kendin çizmek için aşağıdaki seçeneği aç.",
+    drawShapes: "Şekilleri sürükleyerek çiz", customShape: "Serbest çokgen", polygonHint: "Her köşe için tıkla. Bitirmek için ilk köşeye yeniden tıkla.",
+    tools: "Araçlar", brushes: "Fırçalar", size: "Kalınlık", opacity: "Opaklık", colors: "Renkler", color1: "1. renk", color2: "2. renk", swap: "Renkleri değiştir",
+    select: "Seç", lasso: "Serbest seç", pan: "Görünümü kaydır", zoom: "Büyüteç", erase: "Silgi", fill: "Boya kovası", pick: "Renk al",
+    pencil: "Kalem", brush: "Fırça", calligraphy: "Kaligrafi", marker: "Keçeli kalem", crayon: "Pastel", spray: "Sprey", watercolor: "Sulu boya",
+    eraseAll: "Fotoğraf, şekil ve yazıları da sil", eraseAllHint: "Kapalıyken yalnızca çizimlerin silinir. Bir kısmını sildiğin yazı resme dönüşür.",
+    tolerance: "Boyanın yayılması", rightClick: "Farenin sağ tuşu 2. rengi kullanır.",
+    fillShape: "Dolu", outline: "Çerçeve",
+    layerMode: "Katman modu", layerModeHint: "Kapalı: sayfadaki her şeyi istediğin an tutabilirsin. Açık: yalnızca buradan seçtiğin katman değişir.",
+    noLayers: "Sayfada henüz bir şey yok.", hide: "Gizle", show: "Göster", lock: "Kilitle", unlock: "Kilidi aç", rename: "Adını değiştirmek için çift tıkla",
+    font: "Yazı tipi", fontSize: "Yazı boyutu", color: "Renk", outlineColor: "Çerçeve rengi", outlineSize: "Çerçeve kalınlığı", bold: "Kalın", italic: "Eğik", underline: "Altı çizili",
+    alignLeft: "Sola yasla", alignCenter: "Ortala", alignRight: "Sağa yasla", spacing: "Aralık", letterSpacing: "Harf arası", lineSpacing: "Satır arası", shadow: "Gölge",
+    crop: "Kırp", cutOut: "Elle kes", cutOutHint: "Kalmasını istediğin kısmın çevresini çiz.", adjust: "Ayarla", corners: "Yuvarlak köşe",
+    brightness: "Parlaklık", contrast: "Karşıtlık", saturation: "Doygunluk", blur: "Bulanıklık", grayscale: "Siyah beyaz",
+    flipX: "Sağa sola çevir", flipY: "Baş aşağı çevir", rotate: "90° döndür", position: "Konum", forward: "En öne", backward: "En arkaya",
+    up: "Bir adım öne", down: "Bir adım arkaya", duplicate: "Çoğalt", remove: "Sil", group: "Grupla", ungroup: "Grubu çöz",
+    left: "Sol", center: "Yatay orta", right: "Sağ", top: "Üst", middle: "Dikey orta", bottom: "Alt", spaceX: "Yatayda eşit aralık", spaceY: "Dikeyde eşit aralık",
+    arrange: "Sıra", alignTo: "Hizala", done: "Tamam", cancel: "Vazgeç", square: "Kare",
+    fileType: "Dosya türü", scale: "Boyut", transparent: "Saydam arka plan", copyImage: "Resim olarak kopyala", quality: "Kalite",
+    pngHint: "Çoğu iş için en iyisi", jpgHint: "Küçük dosya, saydamlık yok", webpHint: "Web için küçük dosya", svgHint: "Baskı ve başka tasarım programları için",
+    saved: "Kaydedildi: {0}", copied: "Kopyalandı. Başka bir programa yapıştırabilirsin.", copyFailed: "Burada kopyalanamıyor. İndir düğmesini kullan.",
+    openFailed: "Bu dosya bu uygulamayla yapılmış bir tasarım değil.", photoFailed: "{0} fotoğraf olarak açılamadı.", exportFailed: "Resim oluşturulamadı. Daha küçük bir boyut dene.",
+    restored: "Son tasarımın geri geldi.", eraseNothing: "Burada silinecek çizim yok. Fotoğraf ya da yazı silmek için Çizim panelindeki seçeneği aç.",
+    storageFailed: "Otomatik kayıt burada çalışmıyor. Tasarımını saklamak için Projeyi kaydet düğmesini kullan.",
+    image: "Fotoğraf", stroke: "Çizim", shape: "Şekil", polygon: "Çokgen",
+    line: "Çizgi", curve: "Eğri", oval: "Oval", rect: "Dikdörtgen", roundrect: "Yuvarlak köşeli dikdörtgen", triangle: "Üçgen", righttriangle: "Dik üçgen",
+    diamond: "Eşkenar dörtgen", pentagon: "Beşgen", hexagon: "Altıgen", "arrow-right": "Sağ ok", "arrow-left": "Sol ok", "arrow-up": "Yukarı ok", "arrow-down": "Aşağı ok",
+    star4: "4 köşeli yıldız", star5: "5 köşeli yıldız", star6: "6 köşeli yıldız", "callout-rect": "Konuşma kutusu", "callout-oval": "Konuşma balonu", "callout-cloud": "Düşünce balonu",
+    heart: "Kalp", lightning: "Şimşek",
+    "Instagram post": "Instagram gönderisi", "Instagram story": "Instagram hikâyesi", "Poster (A4)": "Afiş (A4)", Presentation: "Sunum", Logo: "Logo", "Business card": "Kartvizit",
+    "Match day": "Maç günü", "Coffee offer": "Kahve kampanyası", "Big sale": "Büyük indirim", Quote: "Alıntı", "Story: new post": "Hikâye: yeni gönderi", "Story: countdown": "Hikâye: geri sayım",
+    "Event poster": "Etkinlik afişi", "Notice poster": "Duyuru afişi", "Price list": "Fiyat listesi", "Title slide": "Sunum kapağı", "Round logo": "Yuvarlak logo",
+    keys: [["V", "Seç"], ["P", "Kalem"], ["E", "Silgi"], ["B", "Boya kovası"], ["I", "Renk al"], ["T", "Yazı"], ["L", "Serbest seç"], ["Z", "Büyüteç"],
+        ["Boşluk + sürükle", "Görünümü kaydır"], ["Ctrl + tekerlek", "Yakınlaştır"], ["Ctrl + 0", "Sayfayı sığdır"], ["Ctrl + Z / Y", "Geri al / yinele"], ["Ctrl + C / V / D", "Kopyala / yapıştır / çoğalt"],
+        ["Ctrl + G", "Grupla"], ["Ctrl + S", "Projeyi kaydet"], ["Delete", "Sil"], ["Oklar", "Biraz kaydır (Shift: daha çok)"], ["Çizerken Shift", "Kare ya da daire"], ["Taşırken Alt", "Hizalama kapalı"], ["Esc", "Vazgeç"]]
+}
+
+export const words = { en, tr }
 let current = "en"
 
-export const available = Object.keys(languages)
 export const language = () => current
-export function setLanguage(code) { if (languages[code]) current = code }
+export function setLanguage(code) { if (words[code]) current = code }
 export function t(key, ...values) {
-    const text = languages[current][key] ?? en[key] ?? key
+    const text = words[current][key] ?? en[key] ?? key
     return typeof text === "string" ? text.replace(/\{(\d)\}/g, (_, i) => values[i] ?? "") : text
 }
