@@ -293,7 +293,7 @@ export class Editor extends EventTarget {
 
     setLayerMode(on) {
         this.layerMode = on
-        if (on) this.layerId = this.selected[0]?.uid ?? this.layerId ?? this.objects.at(-1)?.uid ?? null
+        if (on) this.layerId = (this.selected[0] ?? this.byId(this.layerId) ?? this.objects.at(-1))?.uid ?? null
         this.refreshLocks()
         if (on && this.layerId && this.interactive) this.select([this.byId(this.layerId)].filter(o => o?.selectable))
     }
@@ -352,8 +352,16 @@ export class Editor extends EventTarget {
         if (!gone.length) return
         this.canvas.discardActiveObject()
         this.canvas.remove(...gone)
+        this.#keepLayer()
         this.canvas.requestRenderAll()
         this.commit()
+    }
+
+    // In layer mode one existing layer is always the chosen one.
+    #keepLayer() {
+        if (this.byId(this.layerId)) return
+        this.layerId = this.objects.at(-1)?.uid ?? null
+        this.refreshLocks()
     }
 
     // Objects in a multi-selection have positions relative to it: leave it first.
@@ -603,8 +611,22 @@ export class Editor extends EventTarget {
         this.history.push(this.snapshot())
         if (this.history.length > MAX_HISTORY) this.history.shift()
         this.cursor = this.history.length - 1
+        this.#dropUnusedAssets()
         this.emit("layers")
         this.emit("change")
+    }
+
+    // Forget photos that no undo step and no copy needs any more.
+    #dropUnusedAssets() {
+        const used = new Set()
+        const visit = data => { if (data.assetId) used.add(data.assetId); data.objects?.forEach(visit) }
+        this.history.forEach(state => state.objects.forEach(visit))
+        this.clipboard?.forEach(visit)
+        const now = Date.now()
+        for (const id of this.assets.keys()) {
+            // A photo that is still being placed is not in any step yet.
+            if (!used.has(id) && now - parseInt(id.slice(0, 8), 36) > 60000) this.assets.delete(id)
+        }
     }
 
     commitSoon() {

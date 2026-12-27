@@ -189,6 +189,43 @@ test("layer mode: off by default, on it protects every other object", async () =
     clean()
 })
 
+test("deleting the chosen layer in layer mode does not freeze the page", async () => {
+    await rect(100, 100, 200, 200)
+    await rect(500, 500, 200, 200, "#00ff00")
+    await run(() => { studio.tools.use("select"); studio.editor.snapping = false; studio.editor.setLayerMode(true); studio.editor.chooseLayer(studio.editor.objects[1].uid) })
+    await page.keyboard.press("Delete")
+    await drag([[200, 200], [300, 300]])
+    near([(await objects())[0].left], [200])
+    clean()
+})
+
+test("shape drawing stops when another panel opens", async () => {
+    await panel("Shapes")
+    await page.getByLabel("Draw shapes by dragging").check()
+    await drag([[100, 100], [300, 300]])
+    assert.equal((await objects()).length, 1)
+    await panel("Templates")
+    assert.equal(await run(() => studio.tools.name), "select")
+    await panel("Shapes")
+    assert.equal(await run(() => studio.tools.name), "shape")
+    clean()
+})
+
+test("photo adjustments are also in the SVG", async () => {
+    const src = await png(100, 100, "g.fillStyle='#ff0000';g.fillRect(0,0,100,100)")
+    const color = await run(async src => {
+        const { editor } = studio
+        editor.add(await editor.image(src, { left: 0, top: 0 }))
+        editor.adjust({ grayscale: true })
+        const i = new Image(); i.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(editor.toSVG()); await i.decode()
+        const c = document.createElement("canvas"); c.width = c.height = 1080
+        const g = c.getContext("2d"); g.drawImage(i, 0, 0)
+        return [...g.getImageData(50, 50, 1, 1).data]
+    }, src)
+    assert.ok(color[0] === color[1] && color[1] === color[2] && color[0] < 200, String(color))
+    clean()
+})
+
 test("hide, lock and reorder from the list", async () => {
     await rect(100, 100, 300, 300)
     await rect(200, 200, 300, 300, "#0000ff")

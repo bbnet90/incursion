@@ -43,6 +43,7 @@ const hexOf = color => {
 export function startUI(editor, tools) {
     const state = { panel: "templates", type: "png", scale: 1, transparent: false, quality: 92, drawShapes: false }
     let popup = null, toastTimer = null, thumbs = null
+    let generation = 0 // changes with every new design, so late photos do not land on it
 
     // ---- small parts ----
     function toast(message) {
@@ -112,6 +113,7 @@ export function startUI(editor, tools) {
     }
 
     async function useDesign(design) {
+        generation++
         await Promise.all([...new Set(design.items.map(i => i.font).filter(Boolean))].map(f => fontReady(f)))
         tools.use("select")
         const { canvas } = editor
@@ -126,6 +128,7 @@ export function startUI(editor, tools) {
     }
 
     function newPage(width, height) {
+        generation++
         tools.use("select")
         editor.canvas.discardActiveObject()
         const hadObjects = editor.objects.length > 0
@@ -150,6 +153,7 @@ export function startUI(editor, tools) {
     async function addPhotos(files, at) {
         tools.use("select")
         let offset = 0
+        const mine = generation
         for (const file of files) {
             try {
                 const src = await new Promise((resolve, reject) => {
@@ -158,7 +162,9 @@ export function startUI(editor, tools) {
                     reader.onerror = reject
                     reader.readAsDataURL(file)
                 })
-                placePhoto(await editor.image(src, { name: file.name?.replace(/\.[^.]+$/, "") || t("image") }), at && { x: at.x + offset, y: at.y + offset })
+                const image = await editor.image(src, { name: file.name?.replace(/\.[^.]+$/, "") || t("image") })
+                if (mine !== generation) return
+                placePhoto(image, at && { x: at.x + offset, y: at.y + offset })
                 offset += editor.page.width * .03
             } catch {
                 toast(t("photoFailed", file.name || t("image")))
@@ -303,6 +309,7 @@ export function startUI(editor, tools) {
     }
 
     async function openData(project) {
+        generation++
         const families = new Set()
         const visit = o => { if (o.fontFamily) families.add(o.fontFamily); o.objects?.forEach(visit) }
         project?.objects?.forEach?.(visit)
@@ -329,7 +336,8 @@ export function startUI(editor, tools) {
     function showPanel(id) {
         const hidden = !state.panel !== !id
         // Leaving the Draw panel puts the pencil down, so objects can be grabbed again.
-        if (state.panel === "draw" && id !== "draw" && tools.name !== "select") tools.use("select")
+        if (["draw", "shapes"].includes(state.panel) && id !== state.panel && tools.name !== "select") tools.use("select")
+        if (id === "shapes" && state.drawShapes) tools.use("shape")
         state.panel = id
         if (id === "draw" && tools.name === "select") tools.use("draw")
         drawRail()
@@ -610,7 +618,8 @@ export function startUI(editor, tools) {
     // ---- zoom buttons ----
     function drawView() {
         const out = h("output", {}, Math.round(editor.zoom * 100) + "%")
-        $("view").replaceChildren(button("zoom-out", t("zoomOut"), () => editor.zoomTo(editor.zoom / 1.25)), out, button("zoom-in", t("zoomIn"), () => editor.zoomTo(editor.zoom * 1.25)), button("maximize", t("fit"), () => editor.fit()))
+        const mode = (id, name) => button(name, t(id), () => tools.use(id), { "aria-pressed": String(tools.name === id) })
+        $("view").replaceChildren(mode("select", "mouse-pointer-2"), mode("pan", "hand"), h("span", { class: "gap" }), button("zoom-out", t("zoomOut"), () => editor.zoomTo(editor.zoom / 1.25)), out, button("zoom-in", t("zoomIn"), () => editor.zoomTo(editor.zoom * 1.25)), button("maximize", t("fit"), () => editor.fit()))
         drawView.out = out
     }
 
@@ -651,7 +660,7 @@ export function startUI(editor, tools) {
         const words = e.clipboardData.getData("text/plain")
         if (lastCopy === "object" && editor.clipboard) { e.preventDefault(); return editor.paste() }
         if (files.length) { e.preventDefault(); return addPhotos(files) }
-        if (words.trim()) { e.preventDefault(); editor.add(editor.centre(editor.text(words.slice(0, 5000), { fontFamily: "Inter" }))) }
+        if (words.trim()) { e.preventDefault(); await fontReady("Inter"); editor.add(editor.centre(editor.text(words.slice(0, 5000), { fontFamily: "Inter" }))) }
     })
     // Something copied in another app wins over an older copy made here.
     addEventListener("blur", () => { lastCopy = null })
@@ -688,7 +697,7 @@ export function startUI(editor, tools) {
         if (e.detail?.restored) { closePopup(); drawBar(); if (state.panel === "page") drawPanel() }
     })
     editor.addEventListener("view", () => { if (drawView.out) drawView.out.textContent = Math.round(editor.zoom * 100) + "%" })
-    editor.addEventListener("tool", () => { closePopup(); drawBar(); if (["draw", "shapes"].includes(state.panel)) drawPanel() })
+    editor.addEventListener("tool", () => { closePopup(); drawBar(); drawView(); if (["draw", "shapes"].includes(state.panel)) drawPanel() })
     editor.addEventListener("options", () => { if (["draw", "shapes"].includes(state.panel)) drawPanel() })
     editor.addEventListener("crop", () => { closePopup(); drawBar() })
     editor.addEventListener("hint", e => toast(t(e.detail.key)))
@@ -702,7 +711,7 @@ export function startUI(editor, tools) {
     drawRail()
     drawPanel()
     drawView()
-    setTheme(theme ?? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"))
+    setTheme(theme === "dark" ? "dark" : "light")
     drawBar()
     loadDraft().then(async draft => {
         if (draft?.objects?.length && !editor.objects.length) { await openData(draft); toast(t("restored")) }
