@@ -776,7 +776,7 @@ test("polygon and free select", async () => {
 
 test("Turkish: every word is translated, and the choice is remembered", async () => {
     await page.getByRole("button", { name: "Türkçe" }).click()
-    assert.equal(await page.title(), "Tasarım Atölyesi")
+    assert.equal(await page.title(), "Incursion")
     await page.reload()
     await page.waitForSelector("html[data-ready]")
     assert.deepEqual((await page.locator("#rail button").allTextContents()).map(s => s.trim()), ["Tasarımlarım", "Şablonlar", "Yazı", "Fotoğraf", "Şekiller", "Çizim", "Katmanlar", "Yapay zekâ", "Sayfa"])

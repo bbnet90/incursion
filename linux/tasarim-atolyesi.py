@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Design Studio as a normal Linux window: the same page inside GTK and WebKit. No server. Only the AI menu uses the network."""
+"""Incursion as a normal Linux window: the same page inside GTK and WebKit. No server. Only the AI menu uses the network."""
 import base64
 import json
 import sys
@@ -40,13 +40,13 @@ class App(Adw.Application):
         settings.set_enable_developer_extras("--dev" in sys.argv)
         settings.set_allow_file_access_from_file_urls(False)
         self.view.connect("decide-policy", self.on_policy)
-        self.view.connect("notify::title", lambda *_: self.window.set_title(self.view.get_title() or "Design Studio"))
+        self.view.connect("notify::title", lambda *_: self.window.set_title(self.view.get_title() or "Incursion"))
         self.view.load_uri(PAGE.as_uri())
 
         self.toasts = Adw.ToastOverlay(child=self.view)
         box = Adw.ToolbarView(content=self.toasts)
         box.add_top_bar(Adw.HeaderBar())
-        self.window = Adw.ApplicationWindow(application=self, title="Design Studio", content=box)
+        self.window = Adw.ApplicationWindow(application=self, title="Incursion", content=box)
         self.window.set_default_size(1360, 880)
         return self.window
 

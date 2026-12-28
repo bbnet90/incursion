@@ -1,4 +1,4 @@
-# Tasarım Atölyesi: specification
+# Incursion: specification
 
 One offline HTML file (dist/tasarim-atolyesi.html) opened with file:// in Firefox or Chrome. The same page also runs in a small Linux app window (GTK and WebKit). No server, no network, no framework. TypeScript (ES2022) plus Fabric.js 7 (inlined). Turkish and English with a switch, light and dark theme.
 

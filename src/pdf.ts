@@ -75,7 +75,7 @@ export function makePDF(pages: PDFPage[], title: string): Blob {
     })
 
     startObject(infoId)
-    pushText(`<< /Title ${utf16Hex(title)} /Producer (Design Studio) >>\nendobj\n`)
+    pushText(`<< /Title ${utf16Hex(title)} /Producer (Incursion) >>\nendobj\n`)
 
     const xrefOffset = offset
     const size = infoId + 1

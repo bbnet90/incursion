@@ -14,15 +14,14 @@ mkdir -p "$data/applications"
 cat > "$data/applications/$id.desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=Design Studio
-Name[tr]=Tasarım Atölyesi
+Name=Incursion
 Comment=Design with templates, text, photos, shapes and drawing
 Comment[tr]=Şablon, yazı, fotoğraf, şekil ve çizimle tasarım yap
 Exec=/usr/bin/python3 "$data/tasarim-atolyesi/app/tasarim-atolyesi.py"
 Icon=$id
 Categories=Graphics;2DGraphics;
-Keywords=design;draw;paint;poster;tasarım;çizim;resim;
+Keywords=design;studio;atölye;draw;paint;poster;tasarım;çizim;resim;
 StartupNotify=true
 EOF
 update-desktop-database "$data/applications" 2>/dev/null || true
-echo "Installed. Look for Design Studio in the app menu."
+echo "Installed. Look for Incursion in the app menu."

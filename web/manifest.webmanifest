@@ -1,6 +1,6 @@
 {
-  "name": "Design Studio",
-  "short_name": "Design Studio",
+  "name": "Incursion",
+  "short_name": "Incursion",
   "description": "Drag and drop design and drawing, also without internet",
   "start_url": "./",
   "scope": "./",

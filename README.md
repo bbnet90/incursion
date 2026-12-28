@@ -1,4 +1,6 @@
-# Design Studio (Tasarım Atölyesi)
+# Incursion
+
+The file, folder and package names still say `tasarim-atolyesi`, the first name of the app: changing them would cut the app off from saved designs.
 
 A simple drag and drop design and drawing app for Linux. It works offline: nothing you make leaves your computer, unless you use the optional AI menu.
 
@@ -23,7 +25,7 @@ npm run build
 ./linux/install.sh
 ```
 
-Then open **Design Studio** from the app menu. No password is needed: it is installed for your user only.
+Then open **Incursion** from the app menu. No password is needed: it is installed for your user only.
 
 You can also open `dist/tasarim-atolyesi.html` in a browser. The browser and the app keep separate autosaves.
 
