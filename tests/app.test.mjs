@@ -2194,3 +2194,40 @@ test("gradient on text and from the middle: straight, two lines, curved, kept an
     assert.deepEqual(again, ["radial", "out"])
     clean()
 })
+
+test("moving, turning and sizing several chosen things at once: saved in the right place, and let go afterwards", async () => {
+    await rect(200, 200, 150, 150)
+    await rect(500, 500, 150, 150)
+    await use("select")
+    const canvasPoint = (x, y) => run(([x, y]) => { const e = studio.editor, v = e.canvas.viewportTransform, r = e.canvas.upperCanvasEl.getBoundingClientRect(); return [r.left + x * v[0] + v[4], r.top + y * v[3] + v[5]] }, [x, y])
+    const pull = async (a, b) => { await page.mouse.move(...await canvasPoint(...a)); await page.mouse.down(); await page.mouse.move(...await canvasPoint(...b), { steps: 5 }); await page.mouse.up() }
+    await run(() => { studio.editor.snapping = false; studio.editor.select([]) })
+    await pull([100, 100], [800, 800])
+    assert.equal(await run(() => studio.editor.selected.length), 2)
+    const before = await run(() => studio.editor.cursor)
+    await pull([275, 275], [375, 325])
+    const state = () => run(() => { const e = studio.editor; return { chosen: e.selected.length, busy: Boolean(e.canvas._currentTransform), steps: e.cursor } })
+    assert.deepEqual(await state(), { chosen: 2, busy: false, steps: before + 1 })
+    // What was saved is where things really are, also after turning and sizing
+    const same = () => run(() => {
+        const e = studio.editor, saved = e.snapshot().objects, chosen = e.selected.length
+        const real = e.objects.map(o => o.getCenterPoint && o.calcTransformMatrix())
+        e.canvas.discardActiveObject()
+        const free = e.objects.map(o => e.pack(o))
+        e.select(e.objects.slice())
+        const keys = ["left", "top", "angle", "scaleX", "scaleY"]
+        return { chosen, real: real.length, off: Math.max(...saved.flatMap((o, i) => keys.map(k => Math.abs((o[k] ?? 0) - (free[i][k] ?? 0))))) }
+    })
+    let result = await same()
+    assert.ok(result.chosen === 2 && result.off < .02, JSON.stringify(result))
+    await run(() => { const o = studio.editor.active; o.rotate(30); o.scale(1.4); o.setCoords(); studio.editor.canvas.fire("object:modified", { target: o }) })
+    result = await same()
+    assert.ok(result.off < .02, JSON.stringify(result))
+    await run(() => { studio.editor.step(-1) })
+    await settle()
+    await pull([1000, 60], [1002, 62])
+    assert.equal((await state()).chosen, 0)
+    await click(375, 325)
+    assert.equal((await state()).chosen, 1)
+    clean()
+})

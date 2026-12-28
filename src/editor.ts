@@ -1364,12 +1364,18 @@ export class Editor extends EventTarget {
 
     snapshot(): State {
         this.flushAdjust()
-        const selection = this.active instanceof ActiveSelection ? this.selected : null
-        // toObject of a multi-selected item is relative to the selection.
-        if (selection) this.canvas.discardActiveObject()
-        const state = { page: copyPage(this.page), objects: this.objects.map(o => this.pack(o)) }
-        if (selection) this.canvas.setActiveObject(new ActiveSelection(selection, { canvas: this.canvas }))
-        return state
+        return { page: copyPage(this.page), objects: this.objects.map(o => this.#packInPlace(o)) }
+    }
+
+    // The place of an item in a multi-selection is relative to that selection. Give it its place on the page only while it is packed.
+    // The selection itself must stay: letting go of it at the end of a drag makes Fabric report the drag again, which commits again, without end.
+    #packInPlace(o: FabricObject): ReturnType<Editor["pack"]> {
+        const selection = o.group
+        if (!(selection instanceof ActiveSelection)) return this.pack(o)
+        const { left, top, scaleX, scaleY, skewX, skewY, angle, flipX, flipY } = o
+        util.addTransformToObject(o, selection.calcOwnMatrix())
+        try { return this.pack(o) }
+        finally { o.set({ left, top, scaleX, scaleY, skewX, skewY, angle, flipX, flipY }) }
     }
 
     commit(): void {
