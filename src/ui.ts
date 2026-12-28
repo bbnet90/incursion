@@ -66,7 +66,7 @@ interface EditorState { panel: string | null; type: string; scale: number; trans
 
 const PALETTE = ["#000000", "#5f6368", "#b3261e", "#e4572e", "#f5a524", "#ffd21f", "#2e9e5b", "#0b7a5c", "#1677c9", "#1d2a44",
     "#ffffff", "#d5d9dc", "#f28f79", "#ffc9a9", "#fbe6a2", "#d9f24b", "#bfe8cf", "#9adbe8", "#c9b6ff", "#f5b5d0"]
-const QUICK = ["#ff2a2a", "#2f5bea", "#12d612", "#ffe81a"] // the dots under the colour circle
+const QUICK = ["#ff2a2a", "#2f5bea", "#12d612", "#ffe81a"] // the dots under the colour circle, until colours were used
 const BRUSH_ICONS: Record<string, string> = { pencil: "pencil", brush: "brush", calligraphy: "pen-tool", marker: "highlighter", dotted: "ellipsis", crayon: "palette", charcoal: "pen-line", drybrush: "paintbrush", spray: "spray-can", airbrush: "wind", watercolor: "droplets", neon: "zap", sketch: "waypoints", confetti: "party-popper" }
 const TOOLS: [ToolName, string][] = [["select", "mouse-pointer-2"], ["lasso", "lasso"], ["erase", "eraser"], ["fill", "paint-bucket"], ["gradient", "blend"], ["pick", "pipette"], ["text", "type"], ["pan", "hand"], ["zoom", "zoom-in"]]
 
@@ -125,9 +125,9 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
     let pageThumbTask: Promise<void> | null = null, pageThumbAgain = false, pagesShown = false
     let photoTarget: FabricObject | null = null // closed shape waiting for a photo from the file picker
     const HEX_COLOR = /^#[0-9a-f]{6}$/i
-    function loadColours(): string[] {
+    function loadColours(key: string): string[] {
         try {
-            const raw = JSON.parse(localStorage.getItem("colours") ?? "[]")
+            const raw = JSON.parse(localStorage.getItem(key) ?? "[]")
             if (!Array.isArray(raw)) return []
             const out: string[] = []
             for (const item of raw) {
@@ -141,7 +141,14 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
             return []
         }
     }
-    let myColours = loadColours()
+    let myColours = loadColours("colours")
+    let lastUsed = [...new Set([...loadColours("used"), ...QUICK])].slice(0, QUICK.length) // the newest first
+    let chosen: string | null = null // in the open colour circle; it counts as used when that closes, so the dots do not jump about
+    function used(color: string) {
+        const c = color.slice(0, 7).toLowerCase()
+        lastUsed = [c, ...lastUsed.filter(x => x !== c)].slice(0, QUICK.length)
+        remember("used", JSON.stringify(lastUsed))
+    }
 
     // ---- small parts ----
     function toast(message: string) {
@@ -171,10 +178,10 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
                 closePicker()
                 const { el, choose } = colourPicker({
                     value: now, alpha, words: { hue: t("hue"), saturation: t("saturation"), brightness: t("brightness"), opacity: t("opacity"), hex: t("hexColour") },
-                    onInput: c => { now = c; box.classList.remove("empty"); box.style.setProperty("--now", c); oninput(c) }
+                    onInput: c => { now = chosen = c; box.classList.remove("empty"); box.style.setProperty("--now", c); oninput(c) }
                 })
                 const pick = button("pipette", t("pipette"), () => { if (pipette) stopPipette(); else startPipette(pick, choose) }, { "aria-pressed": "false" })
-                el.insertBefore(h("div", { class: "quick" }, pick, QUICK.map(c => h("button", { class: "dot", type: "button", style: `background:${c}`, title: c, "aria-label": c, onclick: () => choose(c) }))), el.querySelector(".cp-row"))
+                el.insertBefore(h("div", { class: "quick" }, pick, lastUsed.map(c => h("button", { class: "dot", type: "button", style: `background:${c}`, title: c, "aria-label": c, onclick: () => choose(c) }))), el.querySelector(".cp-row"))
                 const pop = h("div", { class: "pop picker", role: "dialog", "aria-label": label }, el)
                 document.body.append(pop)
                 place(pop, box)
@@ -225,6 +232,8 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
 
     function closePicker() {
         stopPipette()
+        if (chosen) used(chosen)
+        chosen = null
         picker?.box.remove()
         picker?.anchor.setAttribute("aria-expanded", "false")
         picker = null
@@ -261,7 +270,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
             const cancel = () => { if (timer) { clearTimeout(timer); timer = null } }
             const btn: HTMLButtonElement = h("button", {
                 type: "button", style: `background:${c}`, title: c, "aria-label": c,
-                onclick: () => { if (held) { held = false; return } pick(c, 1) },
+                onclick: () => { if (held) { held = false; return } used(c); pick(c, 1) },
                 oncontextmenu: e => { e.preventDefault(); askRemoveColour(btn, c) },
                 onpointerdown: e => {
                     if (e.button !== 0) return
@@ -277,7 +286,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         }
         return h("div", { class: "palette-wrap" },
             h("div", { class: "palette" }, PALETTE.map(c =>
-                h("button", { type: "button", style: `background:${c}`, title: c, "aria-label": c, onclick: () => pick(c, 1), oncontextmenu: e => { e.preventDefault(); pick(c, 2) } }))),
+                h("button", { type: "button", style: `background:${c}`, title: c, "aria-label": c, onclick: () => { used(c); pick(c, 1) }, oncontextmenu: e => { e.preventDefault(); used(c); pick(c, 2) } }))),
             h("div", { class: "my-colours" },
                 h("h2", {}, t("myColours")),
                 h("div", { class: "palette" },
