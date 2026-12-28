@@ -1,10 +1,12 @@
 #!/usr/bin/python3
 """Tests the real Linux window (linux/tasarim-atolyesi.py) on a hidden screen, with its own app id and a data folder that is thrown away.
 Run: npm run test:window     Needs mutter and dbus-run-session (both come with GNOME)."""
+import base64
 import importlib.util
 import json
 import os
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -83,10 +85,64 @@ def save_files(app, say):
     app.window.close()
 
 
+def open_design(app, say):
+    yield READY
+    yield SHAPE
+    folder = Path(os.environ["XDG_DATA_HOME"])
+    (folder / "photo.png").write_bytes(base64.b64decode(PIXEL))
+    (folder / "design.json").write_text(json.dumps({"title": "Çay", "width": 300, "height": 200, "items": [
+        {"type": "text", "text": "Çay", "x": 10, "y": 10, "w": 200, "size": 40}, {"type": "photo", "src": "photo.png", "x": 10, "y": 90, "w": 50, "h": 80}]}))
+    (folder / "wrong.json").write_text('{"width": 300, "height": 200, "items": [{"type": "shape", "shape": "circle", "x": 0, "y": 0, "w": 9, "h": 9}]}')
+    app.open_file(str(folder / "design.json"))
+    yield 1.5
+    say((yield "const e = studio.editor; return JSON.stringify([e.title, e.page.width, e.objects.map(o => o.text ?? o.kind)])"))
+    app.open_file(str(folder / "wrong.json"))
+    yield 1
+    say((yield "return studio.editor.title + ' ' + document.getElementById('toast').textContent.slice(0, 27)"))
+    app.window.close()
+
+
+PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+
+
+def terminal(folder, env):
+    """The incursion command: writes files without a window and says what is wrong with a design file."""
+    def run(*words):
+        done = subprocess.run(["timeout", "60", "dbus-run-session", "--", "mutter", "--headless", "--no-x11", f"--wayland-display=incursion-{os.getpid()}", "--virtual-monitor", "800x600",
+                               "--", sys.executable, env["APP"], *map(str, words)], env=env, capture_output=True, text=True)
+        return done.stdout + done.stderr
+    place = Path(folder, "designs")
+    place.mkdir()
+    (place / "photo.png").write_bytes(base64.b64decode(PIXEL))
+    page = {"width": 300, "height": 200, "background": "#ff0000", "items": [{"type": "photo", "src": "photo.png", "x": 0, "y": 0, "w": 50, "h": 80}, {"type": "text", "text": "Çığ", "x": 9, "y": 9, "w": 90, "h": 40}]}
+    (place / "a.json").write_text(json.dumps({"pages": [page, page]}))
+    run(place / "a.json", "--png", place / "a.png", "--scale", "2", "--jpg", place / "a.jpg", "--svg", place / "a.svg", "--pdf", place / "a.pdf", "--pptx", place / "a.pptx", "--json", place / "project.json")
+    run(place / "project.json", "--png", place / "again.png", "--scale", "2")
+    starts = {"a-1.png": b"\x89PNG", "a-2.png": b"\x89PNG", "a-1.jpg": b"\xff\xd8", "a-2.svg": b"<", "a.pdf": b"%PDF", "a.pptx": b"PK", "project.json": b"{", "again-2.png": b"\x89PNG"}
+    bad = [name for name, start in starts.items() if not (place / name).exists() or not (place / name).read_bytes().startswith(start)]
+    if not bad:
+        size = struct.unpack(">II", (place / "a-1.png").read_bytes()[16:24])
+        if size != (600, 400):
+            bad.append(f"size {size}")
+        if (place / "a-1.png").read_bytes() != (place / "again-1.png").read_bytes():
+            bad.append("the project looks different")
+    page["items"][0]["src"] = "../secret.png"
+    Path(folder, "secret.png").write_bytes(base64.b64decode(PIXEL))
+    (place / "b.json").write_text(json.dumps(page))
+    if "must be in the folder" not in run(place / "b.json", "--png", place / "b.png") or (place / "b.png").exists():
+        bad.append("a photo from another folder")
+    before = (place / "a.json").read_bytes()
+    run(place / "a.json", "--json", place / "a.json")
+    if (place / "a.json").read_bytes() != before:
+        bad.append("replaced its own source")
+    return bad
+
+
 STEPS = [  # name, what `say` must report
     (close_at_once, ["[]"]), (close_while_writing, ['["shape"]']), (log_out, ['["shape","yarım"]']),
     (heavy_photos, ['["shape","yarım","shape"]']), (crash_twice, ['["shape","yarım","shape","image","image","image"]', "[]"]),
     (full_disk, ["still open"]), (save_files, [["abc", 1, 2]]),
+    (open_design, ['["Çay",300,["Çay","image"]]', 'Çay items[0]: no shape "circle"']),
 ]
 
 
@@ -137,7 +193,7 @@ def main():
     with tempfile.TemporaryDirectory() as folder:
         app = Path(folder, "app")
         app.mkdir()
-        for source in ["linux/tasarim-atolyesi.py", "dist/tasarim-atolyesi.html"]:
+        for source in ["linux/tasarim-atolyesi.py", "dist/tasarim-atolyesi.html", "docs/design-files.md"]:
             (app / Path(source).name).write_bytes((ROOT / source).read_bytes())
         env = {**os.environ, "XDG_DATA_HOME": folder + "/data", "XDG_CACHE_HOME": folder + "/cache", "APP": str(app / "tasarim-atolyesi.py")}
         for step, expected in STEPS:
@@ -149,6 +205,9 @@ def main():
             good = said == expected and (step is full_disk or "ENDED" in out)
             failed += not good
             print(f"{'ok' if good else 'NOT OK'}  {step.__name__}  {time.monotonic() - began:.1f} s" + ("" if good else f"\n    got      {said}\n    expected {expected}"))
+        bad = terminal(folder, env)
+        failed += bool(bad)
+        print(f"{'NOT OK' if bad else 'ok'}  command  {bad or ''}")
     sys.exit(bool(failed))
 
 

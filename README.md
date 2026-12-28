@@ -30,7 +30,7 @@ tar xf Incursion-linux.tar.gz
 ./incursion/linux/install.sh
 ```
 
-Then open **Incursion** from the app menu. The window needs `python3-gobject`, `webkitgtk6.0` and `libadwaita`; the installer says so if one is missing.
+Then open **Incursion** from the app menu, or type `incursion` in a terminal. The window needs `python3-gobject`, `webkitgtk6.0` and `libadwaita`; the installer says so if one is missing.
 
 **Android:** open the APK on your phone and allow installing from that source when Android asks. The app is not in the Play Store, so Android may show a warning.
 
@@ -49,6 +49,18 @@ npm run build
 You can also open `dist/tasarim-atolyesi.html` in a browser. The browser and the app keep separate autosaves.
 
 The file and package names still say `tasarim-atolyesi`, the first name of the app: changing them would cut the app off from saved designs.
+
+## From the terminal, for scripts and AI assistants
+
+A design can be written as a small JSON file, by hand or by an AI, and opened or turned into finished files without a window:
+
+```sh
+incursion poster.json                  # open it in the app
+incursion poster.json --png poster.png # make a picture (also --pdf, --pptx, --svg, --jpg, --webp)
+incursion --guide                      # how to write such a file
+```
+
+The guide is also in [docs/design-files.md](docs/design-files.md). Nothing is sent anywhere.
 
 ## AI menu
 
@@ -71,7 +83,7 @@ It needs your own [OpenRouter](https://openrouter.ai/keys) key, and the app asks
 
 `npx tauri android build --apk --target aarch64 --target armv7` makes the APK in `src-tauri/gen/android/app/build/outputs/apk/`. It needs Rust, Java 21 and the Android SDK (`JAVA_HOME`, `ANDROID_HOME`, `NDK_HOME`). The signing key is outside the project, in `~/.local/share/tasarim-atolyesi-key/`; `src-tauri/gen/android/keystore.properties` points to it and is never committed. Without the same key a new version cannot be installed over the old one. Raise `version` in `src-tauri/tauri.conf.json` for every new APK.
 
-The code is TypeScript. `npm run build` checks the types and puts everything into one HTML file; `npm run check` only checks the types. `npm run test:window` tries out the real Linux window on a hidden screen: closing, crashing, a full disk, saving. `npm test` needs that file and the test browser (`npx playwright install firefox`).
+The code is TypeScript. `npm run build` checks the types and puts everything into one HTML file; `npm run check` only checks the types. `npm run test:window` tries out the real Linux window on a hidden screen: closing, crashing, a full disk, saving, and the `incursion` command. `npm test` needs that file and the test browser (`npx playwright install firefox`).
 
 | File | What it does |
 |---|---|
@@ -81,6 +93,7 @@ The code is TypeScript. `npm run build` checks the types and puts everything int
 | `src/templates.ts` | page sizes and ready designs |
 | `src/pictures.ts` | photos, and turning drawings into picture files in the background |
 | `src/store.ts`, `gradient.ts` | My designs, colour blends |
+| `src/simple.ts` | reads the simple design files and explains mistakes in them |
 | `src/ai.ts` | instructions for the AI model, checking its answer |
 | `src/i18n.ts` | English and Turkish words |
 | `src/shapes.ts`, `raster.ts`, `snap.ts` | shape outlines, paint bucket, alignment maths |

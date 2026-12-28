@@ -3,6 +3,9 @@ import assert from "node:assert/strict"
 import { SHAPES, shapePath, polygonPath } from "../src/shapes.ts"
 import * as R from "../src/raster.ts"
 import * as S from "../src/snap.ts"
+import { readFile } from "node:fs/promises"
+import { isSimple, readSimple } from "../src/simple.ts"
+import { FONTS } from "../src/fonts.ts"
 import { fitSlide } from "../src/pptx.ts"
 
 // Points of a path: arcs contribute their end point only.
@@ -152,4 +155,22 @@ test("PowerPoint: a page with another shape fits in the middle of the slide", ()
     assert.equal(fitSlide(slide, { width: 1000, height: 1000 }, { width: 1000, height: 1000 }), slide)
     const [o] = fitSlide(slide, { width: 1000, height: 2000 }, { width: 1000, height: 1000 }).items
     assert.deepEqual([o.x, o.y, o.width, o.height, o.size], [500, 500, 200, 50, 40])
+})
+
+test("simple design files: the example in the guide is right, and mistakes say where they are", async () => {
+    const guide = await readFile(new URL("../docs/design-files.md", import.meta.url), "utf8")
+    const example = JSON.parse(/```json\n([\s\S]*?)```/.exec(guide)[1])
+    assert.equal(readSimple(example).pages[0].items.length, 3)
+    assert.ok(guide.includes("Fonts: " + FONTS.map(f => f[0]).join(", ") + "."))
+    assert.ok(guide.includes("Shapes: " + SHAPES.join(", ") + "."))
+    assert.equal(isSimple({ app: "tasarim-atolyesi", items: [] }), false)
+    const wrong = (item, words) => assert.throws(() => readSimple({ width: 100, height: 100, items: [item] }), { message: words })
+    wrong({ type: "text", text: "a", x: 0, y: 0, w: 5 }, /^items\[0\]: give either "size"/)
+    wrong({ type: "text", text: "a", x: 0, y: 0, w: 5, size: 9, font: "Arial" }, /no font "Arial"/)
+    wrong({ type: "text", text: "a", x: 0, y: 0, w: 5, size: 9, colour: "#fff" }, /"colour" is not known here/)
+    wrong({ type: "shape", shape: "rect", x: 0, y: 0, w: 5, h: 5 }, /needs "fill" or "stroke"/)
+    wrong({ type: "shape", shape: "rect", x: 0, y: 0, w: 5, h: 5, fill: "url(http://x)" }, /must be a colour/)
+    wrong({ type: "photo", src: "https://example.com/a.png", x: 0, y: 0, w: 5 }, /can only be read by the incursion command/)
+    wrong({ type: "__proto__", x: 0, y: 0, w: 5 }, /"type" must be/)
+    assert.throws(() => readSimple({ pages: [{ width: 0, height: 5, items: [] }] }), { message: /^pages\[0\]: "width"/ })
 })

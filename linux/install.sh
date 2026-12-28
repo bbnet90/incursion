@@ -9,6 +9,7 @@ test -f "$here/dist/tasarim-atolyesi.html" || { echo "Run 'npm install' and 'npm
     { echo "Missing packages: python3-gobject webkitgtk6.0 libadwaita" >&2; exit 1; }
 install -Dm644 "$here/dist/tasarim-atolyesi.html" "$data/tasarim-atolyesi/app/tasarim-atolyesi.html"
 install -Dm755 "$here/linux/tasarim-atolyesi.py" "$data/tasarim-atolyesi/app/tasarim-atolyesi.py"
+install -Dm644 "$here/docs/design-files.md" "$data/tasarim-atolyesi/app/design-files.md"
 install -Dm644 "$here/linux/icon.svg" "$data/icons/hicolor/scalable/apps/$id.svg"
 mkdir -p "$data/applications"
 cat > "$data/applications/$id.desktop" <<EOF
@@ -24,4 +25,13 @@ Keywords=design;studio;atölye;draw;paint;poster;tasarım;çizim;resim;
 StartupNotify=true
 EOF
 update-desktop-database "$data/applications" 2>/dev/null || true
-echo "Installed. Look for Incursion in the app menu."
+# The command for the terminal. Another program with this name is left alone.
+command=$HOME/.local/bin/incursion
+if [ -e "$command" ] && ! grep -q tasarim-atolyesi "$command"; then
+    echo "$command belongs to another program and was not changed." >&2
+else
+    mkdir -p "$HOME/.local/bin"
+    printf '#!/bin/sh\nexec /usr/bin/python3 "%s" "$@"\n' "$data/tasarim-atolyesi/app/tasarim-atolyesi.py" > "$command"
+    chmod 755 "$command"
+fi
+echo "Installed. Look for Incursion in the app menu, or type: incursion"

@@ -1,7 +1,9 @@
 #!/usr/bin/python3
 """Incursion as a normal Linux window: the same page inside GTK and WebKit. No server. Only the AI menu uses the network."""
+import argparse
 import base64
 import json
+import os
 import signal
 import sys
 import time
@@ -16,12 +18,137 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, WebKit  # noqa: E402
 
 APP_ID = "io.github.bbnet90.TasarimAtolyesi"
 PAGE = Path(__file__).resolve().parent / "tasarim-atolyesi.html"
+GUIDE = PAGE.with_name("design-files.md")
+READY = "while (!document.documentElement.dataset.ready) await new Promise(r => setTimeout(r, 30));"
+KINDS = ["png", "jpg", "webp", "svg", "pdf", "pptx", "json"]
 DATA = Path(GLib.get_user_data_dir()) / "tasarim-atolyesi"
+
+
+class Mistake(Exception):
+    """Something the person can correct. The message is shown as it is."""
+
+
+def photo_type(data):
+    for start, kind in [(b"\x89PNG", "png"), (b"\xff\xd8\xff", "jpeg"), (b"GIF8", "gif")]:
+        if data.startswith(start):
+            return kind
+    return "webp" if data[:4] == b"RIFF" and data[8:12] == b"WEBP" else None
+
+
+def read_design(path):
+    """The text of a design file. Photos of a simple design file are put into it: they may only come from its own folder."""
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+        design = json.loads(text)
+    except OSError as error:
+        raise Mistake(f"{path}: {error.strerror}") from None
+    except UnicodeDecodeError:
+        raise Mistake(f"{path}: not a text file") from None
+    except (ValueError, RecursionError) as error:
+        raise Mistake(f"{path}: not a JSON file: {error}") from None
+    if not isinstance(design, dict) or "app" in design:
+        return text
+    folder = Path(path).resolve().parent
+    pages = design["pages"] if isinstance(design.get("pages"), list) else [design]
+    for page in pages:
+        for item in (page.get("items") if isinstance(page, dict) and isinstance(page.get("items"), list) else []):
+            source = item.get("src") if isinstance(item, dict) and item.get("type") == "photo" else None
+            if not isinstance(source, str) or source.startswith("data:"):
+                continue
+            photo = (folder / source).resolve()
+            if not photo.is_relative_to(folder):
+                raise Mistake(f"{source}: photos must be in the folder of the design file")
+            try:
+                data = photo.read_bytes()
+            except OSError as error:
+                raise Mistake(f"{source}: {error.strerror}") from None
+            kind = photo_type(data)
+            if not kind:
+                raise Mistake(f"{source}: not a PNG, JPG, WebP or GIF photo")
+            item["src"] = f"data:image/{kind};base64,{base64.b64encode(data).decode()}"
+    return json.dumps(design)
+
+
+def convert(path, wanted, scale, transparent):
+    """Turns a design file into finished files without a window. Saved designs are neither read nor changed."""
+    text = read_design(path)
+    view = WebKit.WebView(network_session=WebKit.NetworkSession.new_ephemeral())
+    loop = GLib.MainLoop()
+    answers, problem = {}, []
+
+    def stop(words):
+        problem.append(words)
+        loop.quit()
+
+    def ask(left):
+        if not left:
+            return loop.quit()
+        kind = left[0]
+        values = GLib.Variant("a{sv}", {"text": GLib.Variant("s", text), "kind": GLib.Variant("s", kind),
+                                        "scale": GLib.Variant("d", scale), "transparent": GLib.Variant("d", transparent)})
+
+        def answered(_view, result):
+            try:
+                answers[kind] = json.loads(view.call_async_javascript_function_finish(result).to_string())
+            except GLib.Error as error:
+                return stop(error.message)
+            if "problem" in answers[kind]:
+                return stop(answers[kind]["problem"])
+            ask(left[1:])
+        view.call_async_javascript_function(READY + "return await studio.convert(text, kind, scale, transparent > 0)", -1, values, None, None, None, answered)
+
+    view.connect("load-changed", lambda _view, event: event == WebKit.LoadEvent.FINISHED and ask(list(wanted)))
+    view.connect("web-process-terminated", lambda *_: stop("the drawing engine stopped"))
+    GLib.timeout_add_seconds(180, stop, "it took longer than 3 minutes")
+    view.load_uri(PAGE.as_uri())
+    loop.run()
+    if problem:
+        raise Mistake(f"{path}: {problem[0]}")
+    for note in next(iter(answers.values()))["notes"]:
+        print("note: " + note, file=sys.stderr)
+    for kind, target in wanted.items():
+        files = answers[kind]["files"]
+        for number, data in enumerate(files, 1):
+            place = target if len(files) == 1 else target.with_stem(f"{target.stem}-{number}")
+            try:
+                place.write_bytes(base64.b64decode(data))
+            except OSError as error:
+                raise Mistake(f"{place}: {error.strerror}") from None
+            print(place)
 
 
 class App(Adw.Application):
     def __init__(self):
-        super().__init__(application_id=APP_ID)
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_OPEN)
+
+    def do_open(self, files, _count, _hint):
+        self.activate()
+        for file in files:
+            self.open_file(file.get_path())
+
+    def open_file(self, path):
+        try:
+            text = read_design(path)
+        except (Mistake, TypeError) as error:
+            return self.tell(str(error))
+
+        def answered(view, result):
+            try:
+                view.call_async_javascript_function_finish(result)
+            except GLib.Error as error:
+                self.tell(error.message)
+        values = GLib.Variant("a{sv}", {"text": GLib.Variant("s", text)})
+
+        def ask():
+            self.view.call_async_javascript_function(READY + "return await studio.openText(text)", -1, values, None, None, None, answered)
+        if not self.view.is_loading():
+            return ask()
+
+        def loaded(view, event):
+            if event == WebKit.LoadEvent.FINISHED:
+                view.disconnect(waiting)
+                ask()
+        waiting = self.view.connect("load-changed", loaded)
 
     def do_activate(self):
         window = self.get_active_window()
@@ -155,5 +282,42 @@ class App(Adw.Application):
         self.window.get_clipboard().set(texture)
 
 
+def main():
+    parser = argparse.ArgumentParser(
+        prog="incursion", description="Opens Incursion, or turns a design file into finished files without opening a window.",
+        epilog="Several pages become several pictures: poster-1.png, poster-2.png. How to write a design file: incursion --guide")
+    parser.add_argument("file", nargs="?", help="a project file or a simple design file (.json)")
+    for kind in KINDS:
+        parser.add_argument("--" + kind, metavar="FILE", type=Path, help="a project the app can open and edit" if kind == "json" else f"write a {kind.upper()} file")
+    parser.add_argument("--scale", type=float, default=1, help="size of the PNG, JPG and WebP pictures, from 0.1 to 4 (normal: 1)")
+    parser.add_argument("--transparent", action="store_true", help="PNG, WebP and SVG without the page colour")
+    parser.add_argument("--guide", action="store_true", help="show how to write a design file")
+    parser.add_argument("--dev", action="store_true", help=argparse.SUPPRESS)
+    options = parser.parse_args()
+    if options.guide:
+        print(GUIDE.read_text(encoding="utf-8"))
+        return 0
+    wanted = {kind: getattr(options, kind) for kind in KINDS if getattr(options, kind)}
+    if not options.file and wanted:
+        parser.error("which design file?")
+    if not 0.1 <= options.scale <= 4:
+        parser.error("--scale must be from 0.1 to 4")
+    if not Gtk.init_check():
+        print("incursion: no screen found. It needs a desktop session, also for pictures.", file=sys.stderr)
+        return 1
+    try:
+        if wanted:
+            if any(target.exists() and target.samefile(options.file) for target in wanted.values() if Path(options.file).exists()):
+                raise Mistake("the result would replace the design file itself: choose another name")
+            convert(options.file, wanted, options.scale, options.transparent)
+            return 0
+        if options.file:
+            read_design(options.file)  # says at once in the terminal what is wrong
+    except Mistake as error:
+        print(f"incursion: {error}", file=sys.stderr)
+        return 1
+    return App().run([sys.argv[0], *([os.path.abspath(options.file)] if options.file else [])])
+
+
 if __name__ == "__main__":
-    sys.exit(App().run([sys.argv[0]]))
+    sys.exit(main())

@@ -8,6 +8,7 @@ import { SHAPES, shapePath } from "./shapes.ts"
 import { fitRect } from "./snap.ts"
 import { deleteDesign, lastDesign, listDesigns, allSaved, setCurrent, loadDesign, loadMade, saveDesign, saveMade } from "./store.ts"
 import { AI_MODELS, askDesign } from "./ai.ts"
+import { isSimple, readSimple } from "./simple.ts"
 import { DESIGNS, RATIOS, ratioSize, SIZES } from "./templates.ts"
 import { BLENDS, FRAMES, isClosedShape, LOOKS, newId, safeBlend, rgba } from "./editor.ts"
 import type { Editor, LookId } from "./editor.ts"
@@ -20,7 +21,7 @@ import { fitSlide, makePPTX } from "./pptx.ts"
 import { makeZip } from "./zip.ts"
 import { BRUSHES } from "./tools.ts"
 import type { FabricObject, GroupProps, PathProps } from "fabric"
-import type { Background, Blend, Card, Design, Direction, Made, ObjectData, Page, Project, Row, State, Step, TextRow, ToolName, XY } from "./types.ts"
+import type { Background, Blend, Card, Design, Direction, Made, ObjectData, Page, Project, Row, State, Step, Studio, TextRow, ToolName, XY } from "./types.ts"
 import type { Tools } from "./tools.ts"
 
 type Child = Node | string | number | boolean | null | undefined | Child[]
@@ -93,7 +94,7 @@ const hexOf = (fill: unknown): string => {
     return "#" + rgba(color).slice(0, 3).map(v => v.toString(16).padStart(2, "0")).join("")
 }
 
-export function startUI(editor: Editor, tools: Tools): { back: () => boolean; closing: () => Promise<string> } {
+export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "closing" | "openText" | "convert"> {
     const state: EditorState = { panel: "templates", type: "png", scale: 1, transparent: false, editableText: true, quality: 92, drawShapes: false, pages: null }
     const live: Live = {}
     let popup: PopupState | null = null, toastTimer: ReturnType<typeof setTimeout> | null = null, thumbs: ThumbCard[] | null = null
@@ -571,6 +572,30 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean; cl
         return encode(el, type, type === "image/png" ? undefined : state.quality / 100)
     }
 
+    async function pdfOf(pages: State[], title: string, still: () => void): Promise<Blob> {
+        const pdfPages: PDFPage[] = []
+        for (const i of pages) {
+            still()
+            const p = i.page
+            const longest = Math.max(p.width, p.height, 1)
+            const scale = longest < 2400 ? 2400 / longest : longest > 5000 ? 5000 / longest : 1
+            const el = await editor.renderPage(i, { scale })
+            paintWhiteBehind(el)
+            const blob = await encode(el, "image/jpeg", .92)
+            const jpeg = new Uint8Array(await blob.arrayBuffer())
+            const [width, height] = pointsOf(p.width, p.height)
+            pdfPages.push({ jpeg, pixelWidth: el.width, pixelHeight: el.height, width, height })
+        }
+        still()
+        return makePDF(pdfPages, title)
+    }
+
+    async function pptxOf(pages: State[], title: string, editableText: boolean, still: () => void): Promise<Blob> {
+        const slides = [], first = pages[0].page
+        for (const i of pages) { slides.push(fitSlide(await editor.pageToSlide(i, editableText), i.page, first)); still() }
+        return makePPTX(slides, first.width, first.height, title)
+    }
+
     let downloading = false
     async function download() {
         if (downloading) return
@@ -587,28 +612,8 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean; cl
         closePopup()
         const slow = setTimeout(() => toast(t("preparing")), 300)
         try {
-            if (type === "pdf") {
-                const pdfPages: PDFPage[] = []
-                for (const i of indices) {
-                    still()
-                    const p = i.page
-                    const longest = Math.max(p.width, p.height, 1)
-                    const scale = longest < 2400 ? 2400 / longest : longest > 5000 ? 5000 / longest : 1
-                    const el = await editor.renderPage(i, { scale })
-                    paintWhiteBehind(el)
-                    const blob = await encode(el, "image/jpeg", .92)
-                    const jpeg = new Uint8Array(await blob.arrayBuffer())
-                    const [width, height] = pointsOf(p.width, p.height)
-                    pdfPages.push({ jpeg, pixelWidth: el.width, pixelHeight: el.height, width, height })
-                }
-                still()
-                return await saveBlob(makePDF(pdfPages, title), base + ".pdf")
-            }
-            if (type === "pptx") {
-                const slides = [], first = indices[0].page, { width, height } = first
-                for (const i of indices) { slides.push(fitSlide(await editor.pageToSlide(i, state.editableText), i.page, first)); still() }
-                return await saveBlob(makePPTX(slides, width, height, title), base + ".pptx")
-            }
+            if (type === "pdf") return await saveBlob(await pdfOf(indices, title, still), base + ".pdf")
+            if (type === "pptx") return await saveBlob(await pptxOf(indices, title, state.editableText, still), base + ".pptx")
             if (type === "svg") {
                 if (indices.length === 1) return await saveBlob(new Blob([await editor.pageToSVG(indices[0], state.transparent)], { type: "image/svg+xml" }), base + ".svg")
                 const enc = new TextEncoder()
@@ -670,9 +675,82 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean; cl
     async function openProject(file: File) {
         try {
             const turn = ++generation, text = await file.text()
-            if (turn === generation) await openData(JSON.parse(text))
-        } catch {
-            toast(t("openFailed"))
+            if (turn === generation) await openData(await readProject(text))
+        } catch (error) {
+            toast(error instanceof Mistake ? error.message : t("openFailed"))
+        }
+    }
+
+    // ---- simple design files and the incursion command ----
+    class Mistake extends Error {}
+
+    // A project file as it is, or a simple design file made into one.
+    async function readProject(text: string, notes: string[] = []): Promise<Project> {
+        const raw = JSON.parse(text)
+        if (!isSimple(raw)) return raw
+        let design
+        try { design = readSimple(raw) } catch (error) { throw new Mistake((error as Error).message) }
+        const used = new Set(design.pages.flatMap(p => p.items.map(i => i.row.type === "text" ? i.row.font : "")).filter(Boolean))
+        await Promise.all([...used].map(f => fontReady(f)))
+        const assets: Record<string, string> = {}, states: State[] = []
+        for (const [n, { width, height, background, items }] of design.pages.entries()) {
+            const objects: ObjectData[] = []
+            for (const { row, angle, opacity } of items) {
+                let o: FabricObject
+                if (row.type === "photo") {
+                    const photo = await editor.image(row.src, { name: t("image") }).catch(() => { throw new Mistake("a photo could not be read") })
+                    // With both sides given the photo fills the box and what sticks out is cut off.
+                    const h = row.h ?? row.w * photo.height / photo.width, s = Math.max(row.w / photo.width, h / photo.height)
+                    const cut = { width: row.w / s, height: h / s }
+                    photo.set({ cropX: (photo.width - cut.width) / 2, cropY: (photo.height - cut.height) / 2, ...cut, scaleX: s, scaleY: s, left: row.x, top: row.y })
+                    assets[photo.assetId!] = row.src
+                    o = photo
+                } else o = row.type === "text" && row.size === undefined ? boxText(row) : designObject(row)
+                if (row.type === "text") {
+                    const words = JSON.stringify(row.content.slice(0, 30)), page = `page ${n + 1}: the text ${words}`
+                    if (o.width > row.width + 1) notes.push(`${page} has a word wider than its box (${Math.ceil(o.width)} instead of ${row.width})`)
+                    if (o.left < 0 || o.top < 0 || o.left + o.width > width + 1 || o.top + o.height > height + 1) notes.push(`${page} goes over the edge of the page (it is ${Math.ceil(o.width)} x ${Math.ceil(o.height)})`)
+                }
+                o.set({ opacity })
+                if (angle) o.rotate(angle)
+                objects.push(editor.pack(o))
+            }
+            states.push({ page: { width, height, background, grid: false } as State["page"], objects })
+        }
+        return { app: "tasarim-atolyesi", format: states.length > 1 ? 2 : 1, title: design.title, ...states[0], ...(states.length > 1 ? { more: states.slice(1) } : {}), assets }
+    }
+
+    // For the Linux window: opens the text of a design file. The answer is empty, or what is wrong with the file.
+    async function openText(text: string): Promise<string> {
+        try {
+            const turn = ++generation, project = await readProject(text)
+            if (turn === generation) await openData(project)
+            return ""
+        } catch (error) {
+            const words = error instanceof Mistake ? error.message : t("openFailed")
+            toast(words)
+            return words
+        }
+    }
+
+    // For the incursion command: a design file in, finished files out (base64). Pictures give one file for each page.
+    async function convert(text: string, type: string, scale: number, transparent: boolean): Promise<string> {
+        const notes: string[] = []
+        try {
+            await openData(await readProject(text, notes))
+            const pages = editor.allPages(), title = editor.title || t("untitled"), still = () => {}, blobs: Blob[] = []
+            if (type === "json") blobs.push(new Blob([JSON.stringify(await editor.project())]))
+            else if (type === "pdf") blobs.push(await pdfOf(pages, title, still))
+            else if (type === "pptx") blobs.push(await pptxOf(pages, title, true, still))
+            else for (const page of pages) {
+                blobs.push(type === "svg" ? new Blob([await editor.pageToSVG(page, transparent)]) : await pictureOf(page, type === "jpg" ? "image/jpeg" : "image/" + type, scale, transparent && type !== "jpg"))
+            }
+            if (type === "webp" && blobs[0].type !== "image/webp") throw new Mistake("WebP cannot be written here, use PNG or JPG")
+            const files = []
+            for (const blob of blobs) { const data = await dataURL(blob); files.push(data.slice(data.indexOf(",") + 1)) }
+            return JSON.stringify({ files, notes })
+        } catch (error) {
+            return JSON.stringify({ problem: error instanceof Mistake ? error.message : error instanceof SyntaxError ? "not a JSON file: " + error.message : t("openFailed") })
         }
     }
 
@@ -1978,5 +2056,5 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean; cl
             if ((project?.objects?.length || (Array.isArray(project?.more) && project.more.length > 0)) && !fresh && !generation && editor.history.length < 2 && !editor.objects.length && !editor.title) { await openData(project, id ?? newId(), Boolean(id)); toast(t(hash === "#recovered" ? "recovered" : "restored")) }
             else if (fresh) toast(t("recoveredFresh"))
         }).catch(() => {}).finally(() => { document.documentElement.dataset.ready = "true" })
-    return { back, closing }
+    return { back, closing, openText, convert }
 }

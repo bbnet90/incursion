@@ -18,6 +18,15 @@ export interface State { page: Page; objects: ObjectData[] }
 export interface Step { pages: State[]; index: number }
 export interface Project extends State { app: string; format: number; title: string; assets: Record<string, string>; fonts?: Record<string, string>; more?: State[] }
 
+/** What the windows around the page may call. */
+export interface Studio {
+    version: string
+    back: () => boolean
+    closing: () => Promise<string>
+    openText: (text: string) => Promise<string>
+    convert: (text: string, type: string, scale: number, transparent: boolean) => Promise<string>
+}
+
 /** One line of a ready design or of an AI design. */
 export interface TextRow { type: "text"; content: string; x: number; y: number; width: number; h?: number; size?: number; fill: string; font: string; align?: string; bold?: boolean; line?: number }
 export interface ShapeRow { type: "shape"; id: string; x: number; y: number; w: number; h: number; fill?: string | null; stroke?: string | null; strokeWidth?: number; angle?: number }
