@@ -6,7 +6,7 @@ import type { ImageProps, TSVGReviver, TextStyle, TextStyleDeclaration, TMat2D, 
 import type { Background, ObjectData, Page, PageGuides, Project, State, Step, XY } from "./types.ts"
 import type { Guide, Rect } from "./snap.ts"
 import { exportOwnFonts, importOwnFonts } from "./fonts.ts"
-import { pageSVG, paintPage, safeBackground } from "./gradient.ts"
+import { colourAt, gradientOf, pageSVG, paintPage, safeBackground } from "./gradient.ts"
 import { Photo, dataURL, encode, setPhotoLookup } from "./pictures.ts"
 import { DEFAULT_CURVE, isDefaultCurve, safeCurve, safeNum, sharpenMatrix, temperatureMatrix, Tone } from "./tone.ts"
 import type { Curve } from "./tone.ts"
@@ -291,11 +291,25 @@ export class CurvedText extends Textbox {
         }
     }
 
+    // Curved letters are drawn one by one, each around its own middle, so a gradient would look the same on all of them.
+    // Every letter gets the one colour of its place instead.
+    override getCompleteStyleDeclaration(line: number, char: number): ReturnType<Textbox["getCompleteStyleDeclaration"]> {
+        const style = super.getCompleteStyleDeclaration(line, char)
+        const blend = this.isCurved() && this.path ? gradientOf(style.fill) : null
+        const place = blend && this.__charBounds?.[line]?.[char]
+        if (blend && place) style.fill = colourAt(blend, .5 + (place.renderLeft ?? 0) / this.path!.width, .5 + (place.renderTop ?? 0) / this.path!.height)
+        return style
+    }
+
     override toSVG(reviver?: TSVGReviver): string {
         if (!this.isCurved()) return super.toSVG(reviver)
         // Fabric's TextSVGExportMixin also emits the hidden helper path; keep only the curved text.
         const markup = this._createBaseSVGMarkup(this._toSVG(), { reviver, noStyle: true, withShadow: true })
+        const blend = gradientOf(this.fill)
+        let char = 0
         return markup.replace(/<text\b/, '<text dominant-baseline="central"')
+            // Fabric forgets the space before style on turned letters, which breaks the whole file. One tspan is one letter.
+            .replace(/<tspan\b([^>]*)>/g, (_, rest: string) => `<tspan${blend ? ` fill="${this.getCompleteStyleDeclaration(0, char++).fill}"` : ""}${rest.replace(/"style=/, '" style=')}>`)
     }
 }
 classRegistry.setClass(CurvedText, "Textbox")

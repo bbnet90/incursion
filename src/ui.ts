@@ -938,14 +938,14 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
 
     // Ready colour pairs; for the one in use also its two colours and its direction.
     function gradientPart(read: () => unknown, apply: (spec: Blend | string) => void) {
-        const box = h("div"), css: Record<Direction, string> = { down: "to bottom", right: "to right", "down-right": "to bottom right", "up-right": "to top right" }
-        const icons: Record<Direction, string> = { down: "arrow-down", right: "arrow-right", "down-right": "arrow-down-right", "up-right": "arrow-up-right" }
+        const box = h("div"), css: Record<Direction, string> = { down: "to bottom", right: "to right", "down-right": "to bottom right", "up-right": "to top right", out: "" }
+        const icons: Record<Direction, string> = { down: "arrow-down", right: "arrow-right", "down-right": "arrow-down-right", "up-right": "arrow-up-right", out: "circle-dot" }
         const draw = () => {
             const now = gradientOf(read()), direction: Direction = now?.direction ?? "down"
             const set = (change: Partial<Blend>, again = true) => { apply({ direction, ...gradientOf(read()), ...change } as Blend); if (again) draw() }
             box.replaceChildren(
                 h("div", { class: "grid four" }, GRADIENTS.map(([from, to]) => h("button", { class: "blend", type: "button", title: `${from} → ${to}`, "aria-label": `${t("gradient")} ${from} ${to}`,
-                    "aria-pressed": String(now?.from === from && now?.to === to), style: `background:linear-gradient(${css[direction]},${from},${to})`, onclick: () => set({ from, to }) }))),
+                    "aria-pressed": String(now?.from === from && now?.to === to), style: `background:${direction === "out" ? `radial-gradient(closest-side,${from},${to})` : `linear-gradient(${css[direction]},${from},${to})`}`, onclick: () => set({ from, to }) }))),
                 ...(now ? [
                     h("div", { class: "row" }, h("div", { class: "pair" }, colorInput(t("color1"), now.from, c => set({ from: c }, false)), button("arrow-left-right", t("swap"), () => set({ from: gradientOf(read())!.to, to: gradientOf(read())!.from })), colorInput(t("color2"), now.to, c => set({ to: c }, false))),
                         h("button", { class: "plain", type: "button", onclick: () => { apply(gradientOf(read())!.from); draw() } }, t("oneColor"))),
@@ -1108,6 +1108,7 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
         }
         const parts: Child[] = [], many = editor.selected.length > 1
         const pop = (key: string, name: string, label: string, content: () => Child) => { const b: HTMLButtonElement = button(name, label, () => openPopup(b, key, ...[content()].flat()), { text: true, "aria-expanded": "false" }); return b }
+        const fillGradient = () => pop("gradient", "blend", t("gradient"), () => gradientPart(() => o!.fill, fill => editor.update({ fill: typeof fill === "string" ? fill : shapeGradient(fill) })))
         if (o instanceof IText) {
             const own = ownFontNames()
             const builtin = [...FONTS.map(f => f[0]), ...SYSTEM_FONTS]
@@ -1122,7 +1123,7 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
                     own.length > 0 && h("optgroup", { label: t("myFonts") }, own.map(f => h("option", { value: f, selected: f === now, style: `font-family:"${f}"` }, f))),
                     builtin.map(f => h("option", { value: f, selected: f === now, style: `font-family:"${f}"` }, f))),
                 h("input", { type: "number", min: 4, max: 2000, value: Math.round(o.fontSize), "aria-label": t("fontSize"), title: t("fontSize"), oninput: e => { const v = Number((e.target as HTMLInputElement).value); if (v >= 4) editor.update({ fontSize: Math.min(2000, v) }) } }),
-                colorInput(t("color"), o.fill, c => editor.update({ fill: c })),
+                colorInput(t("color"), o.fill, c => editor.update({ fill: c })), fillGradient(),
                 toggle("bold", t("bold"), "fontWeight", 700, 400), toggle("italic", t("italic"), "fontStyle", "italic", "normal"), toggle("underline", t("underline"), "underline", true, false), toggle("strikethrough", t("strikethrough"), "linethrough", true, false),
                 button("list", t("list"), () => { editor.toggleList(); drawBar() }, { "aria-pressed": String(isList) }),
                 ...[["left", "text-align-start", "alignLeft"], ["center", "text-align-center", "alignCenter"], ["right", "text-align-end", "alignRight"]].map(([v, name, label]) => button(name, t(label), () => { editor.update({ textAlign: v }); drawBar() }, { "aria-pressed": String(o.textAlign === v) })),
@@ -1146,7 +1147,7 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
             const open = o.fill === null || o.shapeId === "line" || o.shapeId === "curve"
             if (!open) parts.push(colorInput(t("color"), o.fill, c => editor.update({ fill: c })), button("square", t("noBackground"), () => { editor.update({ fill: "transparent", ...(o.stroke ? {} : { stroke: hexOf(o.fill), strokeWidth: 8 }) }); drawBar() }))
             else parts.push(colorInput(t("color"), o.stroke, c => editor.update({ stroke: c })))
-            if (!open) parts.push(pop("gradient", "blend", t("gradient"), () => gradientPart(() => o.fill, fill => editor.update({ fill: typeof fill === "string" ? fill : shapeGradient(fill) }))))
+            if (!open) parts.push(fillGradient())
             parts.push(pop("outline", "sliders-horizontal", t("outline"), () => outlinePart(o)))
             if (isClosedShape(o)) parts.push(button("image-plus", t("photoInside"), () => { photoTarget = o; $("photos")!.click() }, { text: true }))
         }

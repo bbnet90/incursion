@@ -1,6 +1,6 @@
 {
   "name": "tasarim-atolyesi",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "description": "Offline drag and drop design and drawing app in one HTML file",

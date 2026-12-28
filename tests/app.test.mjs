@@ -655,7 +655,7 @@ test("colour blend on the page and on a shape: seen, saved, undone and in the SV
     await rect(200, 200, 400, 400)
     await use("select")
     await click(400, 400)
-    await page.locator("#bar").getByRole("button", { name: "Colour blend" }).click()
+    await page.locator("#bar").getByRole("button", { name: "Gradient" }).click()
     await page.locator(".pop .blend").nth(2).click()
     await page.locator(".pop").getByRole("button", { name: "Down to the right" }).click()
     await settle()
@@ -678,7 +678,7 @@ test("colour blend on the page and on a shape: seen, saved, undone and in the SV
     assert.deepEqual(await run(() => studio.editor.snapshot()), before)
     close(await pixel(595, 595), [22, 119, 201, 255])
     await click(400, 400)
-    await page.locator("#bar").getByRole("button", { name: "Colour blend" }).click()
+    await page.locator("#bar").getByRole("button", { name: "Gradient" }).click()
     await page.locator(".pop").getByRole("button", { name: "One colour" }).click()
     await settle()
     assert.deepEqual(await pixel(595, 595), [154, 219, 232, 255])
@@ -1687,6 +1687,7 @@ test("own fonts: add, use, reload, project file in fresh context, and broken fil
     await freshPage.waitForSelector("html[data-ready]")
     await freshPage.setInputFiles("#project", projectPath)
     await freshPage.waitForFunction(() => [...document.fonts].some(f => f.family === "My Custom Font" && f.status === "loaded"))
+    await freshPage.waitForFunction(() => studio.editor.objects.length > 0)
     assert.equal(await freshPage.evaluate(() => studio.editor.objects[0]?.fontFamily), "My Custom Font")
     assert.deepEqual(freshErrors, [])
     await freshCtx.close()
@@ -2142,5 +2143,54 @@ test("on a phone, writing folds the menu and hiding the app keeps the words", as
     await page.reload()
     await page.waitForFunction(() => document.documentElement.dataset.ready === "true")
     assert.equal(await run(() => studio.editor.objects.at(-1)?.text), "Merhaba")
+    clean()
+})
+
+test("gradient on text and from the middle: straight, two lines, curved, kept and in the SVG", async () => {
+    const near = (a, b, d = 40) => assert.ok(a.slice(0, 3).every((v, i) => Math.abs(v - b[i]) < d), `${a} / ${b}`)
+    // A page that goes from the middle to the edges
+    await run(() => studio.editor.setPage({ background: { from: "#ffffff", to: "#d5d9dc", direction: "out" } }))
+    await settle()
+    near(await pixel(540, 540), [255, 255, 255], 4)
+    near(await pixel(3, 3), [213, 217, 220], 4)
+    // Average colour of the letters (everything darker or stronger than the page) in a strip
+    const strip = (x, y, w, h, svg = false) => run(async ([x, y, w, h, svg]) => {
+        const c = document.createElement("canvas"); c.width = c.height = 1080
+        const g = c.getContext("2d"), image = new Image()
+        image.src = svg ? "data:image/svg+xml;charset=utf-8," + encodeURIComponent(studio.editor.toSVG()) : studio.editor.canvas.lowerCanvasEl.toDataURL()
+        await image.decode()
+        const v = studio.editor.canvas.viewportTransform, r = studio.editor.canvas.getRetinaScaling()
+        svg ? g.drawImage(image, 0, 0, 1080, 1080) : (g.setTransform(1 / v[0] / r, 0, 0, 1 / v[3] / r, -v[4] / v[0], -v[5] / v[3]), g.drawImage(image, 0, 0))
+        const d = g.getImageData(x, y, w, h).data, sum = [0, 0, 0]; let n = 0
+        for (let i = 0; i < d.length; i += 4) if (Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]) > 120) { n++; for (let k = 0; k < 3; k++) sum[k] += d[i + k] }
+        return n ? sum.map(s => s / n) : null
+    }, [x, y, w, h, svg])
+    await run(() => { studio.editor.add(studio.editor.text("MMMMM\nMMMMM", { left: 540, top: 540, width: 900, fontSize: 200, fontWeight: 700, fontFamily: "Inter", textAlign: "center", fill: "#ff0000" })) })
+    await settle()
+    await page.locator("#bar").getByRole("button", { name: "Gradient" }).click()
+    await page.locator(".pop .blend").first().click()
+    await page.locator(".pop").getByRole("button", { name: "To the right", exact: true }).click()
+    await settle()
+    const box = await run(() => { const b = studio.editor.active.getBoundingRect(); return [b.left, b.top, b.width, b.height].map(Math.round) })
+    const [l, tp, w, ht] = box, half = Math.round(ht / 2)
+    for (const svg of [false, true]) for (const y of [tp, tp + half]) {
+        const a = await strip(Math.max(0, l), y, 160, half, svg), b = await strip(Math.min(1079, l + w) - 160, y, 160, half, svg)
+        assert.ok(a && b, "letters are there")
+        assert.ok(a[1] - b[1] > 30, `yellow to orange, svg ${svg}: ${a} / ${b}`)
+    }
+    // Curved: the first and the last letter differ too
+    await run(() => { studio.editor.active.set({ text: "MMMMMMMMM", fontSize: 100 }); studio.editor.setCurve(30) })
+    await settle()
+    const ends = await run(() => { const o = studio.editor.active; return [o.getCompleteStyleDeclaration(0, 0).fill, o.getCompleteStyleDeclaration(0, 8).fill, studio.editor.toSVG()] })
+    const green = c => parseInt(c.slice(3, 5), 16)
+    assert.ok(green(ends[0]) - green(ends[1]) > 60, `${ends[0]} / ${ends[1]}`)
+    assert.ok(ends[2].includes(`fill="${ends[0]}"`) && ends[2].includes(`fill="${ends[1]}"`), "the SVG has both colours")
+    // A space in curved text once made a broken SVG file
+    assert.equal(await run(() => { studio.editor.update({ text: "one two  three" }); return new DOMParser().parseFromString(studio.editor.toSVG(), "image/svg+xml").querySelector("parsererror")?.textContent ?? "" }), "")
+    // From the middle, then kept in a file
+    await page.locator(".pop").getByRole("button", { name: "From the middle" }).click()
+    assert.equal(await run(() => studio.editor.active.fill.type), "radial")
+    const again = await run(async () => { await studio.editor.open(await studio.editor.project()); return [studio.editor.objects[0].fill.type, studio.editor.page.background.direction] })
+    assert.deepEqual(again, ["radial", "out"])
     clean()
 })

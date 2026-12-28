@@ -1,7 +1,7 @@
 // Shapes of the data that several files share. Types only: nothing here ends up in the app.
 import type { FabricObject } from "fabric"
 
-export type Direction = "down" | "right" | "down-right" | "up-right"
+export type Direction = "down" | "right" | "down-right" | "up-right" | "out"
 export interface Blend { from: string; to: string; direction: Direction }
 export type Background = string | Blend | null
 
