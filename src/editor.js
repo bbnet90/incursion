@@ -2,6 +2,7 @@
 import {
     ActiveSelection, Canvas, FabricImage, FabricObject, Group, IText, Path, Point, Textbox, filters, util
 } from "fabric"
+import { pageSVG, paintPage, safeBackground } from "./gradient.js"
 import { alignRects, distributeRects, snapAngle, snapRect } from "./snap.js"
 
 Object.assign(FabricObject.ownDefaults, {
@@ -15,6 +16,7 @@ const EXTRA = ["uid", "name", "kind", "shapeId", "assetId", "userLocked", "radiu
 FabricObject.customProperties = EXTRA
 
 const MAX_HISTORY = 80
+const clampZoom = zoom => Math.min(16, Math.max(.03, zoom))
 let counter = 0
 export const newId = () => Date.now().toString(36) + (counter++).toString(36)
 
@@ -46,8 +48,7 @@ class PageCanvas extends Canvas {
         ctx.transform(...v)
         ctx.shadowColor = "rgba(20,16,50,.22)"
         ctx.shadowBlur = 24
-        ctx.fillStyle = page.background || "#ffffff"
-        ctx.fillRect(0, 0, page.width, page.height)
+        paintPage(ctx, page.background || "#ffffff", page.width, page.height)
         ctx.restore()
         if (!page.background) this.#checkers(ctx, v)
     }
@@ -55,8 +56,7 @@ class PageCanvas extends Canvas {
     #fill(ctx, color) {
         ctx.save()
         ctx.transform(...this.viewportTransform)
-        ctx.fillStyle = color
-        ctx.fillRect(0, 0, this.page.width, this.page.height)
+        paintPage(ctx, color, this.page.width, this.page.height)
         ctx.restore()
     }
 
@@ -179,25 +179,60 @@ export class Editor extends EventTarget {
     // ---- view ----
     resize() {
         const { clientWidth, clientHeight } = this.holder
-        this.canvas.setDimensions({ width: Math.max(50, clientWidth), height: Math.max(50, clientHeight) })
-        this.fit()
+        const c = this.canvas, v = c.viewportTransform, z = v[0]
+        const middle = [(c.width / 2 - v[4]) / z, (c.height / 2 - v[5]) / z]
+        c.setDimensions({ width: Math.max(50, clientWidth), height: Math.max(50, clientHeight) })
+        if (!this.ownView) return this.fit()
+        // Someone zoomed in: a menu or the phone's keyboard must not throw them out again.
+        this.#setView(z, c.width / 2 - middle[0] * z, c.height / 2 - middle[1] * z)
     }
 
-    fit() {
-        const c = this.canvas, pad = Math.min(18, c.width * .025)
-        const z = Math.min((c.width - pad * 2) / this.page.width, (c.height - pad * 2) / this.page.height)
-        c.setViewportTransform([z, 0, 0, z, (c.width - this.page.width * z) / 2, (c.height - this.page.height * z) / 2])
-        this.emit("view")
-        c.requestRenderAll()
-    }
-
-    zoomTo(zoom, point = new Point(this.canvas.width / 2, this.canvas.height / 2)) {
-        this.canvas.zoomToPoint(new Point(point.x, point.y), Math.min(16, Math.max(.03, zoom)))
+    #setView(zoom, x, y) {
+        this.canvas.setViewportTransform([zoom, 0, 0, zoom, x, y])
         this.emit("view")
         this.canvas.requestRenderAll()
     }
 
+    fit() {
+        this.ownView = false
+        const c = this.canvas, pad = Math.min(18, c.width * .025)
+        const z = Math.min((c.width - pad * 2) / this.page.width, (c.height - pad * 2) / this.page.height)
+        this.#setView(z, (c.width - this.page.width * z) / 2, (c.height - this.page.height * z) / 2)
+    }
+
+    zoomTo(zoom, point = new Point(this.canvas.width / 2, this.canvas.height / 2)) {
+        this.ownView = true
+        this.canvas.zoomToPoint(new Point(point.x, point.y), clampZoom(zoom))
+        this.emit("view")
+        this.canvas.requestRenderAll()
+    }
+
+    // Two fingers: what was between them stays between them. `start` is the view and the middle when they came down.
+    pinch(start, middle, factor) {
+        const [z] = start.view, zoom = clampZoom(z * factor)
+        this.ownView = true
+        this.#setView(zoom, middle.x - (start.middle.x - start.view[4]) / z * zoom, middle.y - (start.middle.y - start.view[5]) / z * zoom)
+    }
+
+    // The first finger of a pinch may have moved or resized something already: put it back.
+    cancelDrag() {
+        const c = this.canvas, drag = c._currentTransform
+        c._currentTransform = null
+        c._groupSelector = null
+        this.guides = []
+        if (drag?.actionPerformed) {
+            const { target, original: { left, top, scaleX, scaleY, skewX, skewY, angle, flipX, flipY }, width } = drag
+            target.set({ left, top, scaleX, scaleY, skewX, skewY, angle, flipX, flipY })
+            if (target instanceof IText) { target.set({ width }); target.initDimensions() }
+            target.isMoving = false
+            target.setCoords()
+        }
+        if (this.active?.isEditing) c.textEditingManager.unregister(this.active)
+        c.requestRenderAll()
+    }
+
     panBy(dx, dy, factor = 1) {
+        this.ownView = true
         this.canvas.relativePan(new Point(dx * factor, dy * factor))
         this.emit("view")
     }
@@ -634,6 +669,15 @@ export class Editor extends EventTarget {
         this.timer = setTimeout(() => this.commit(), 350)
     }
 
+    // The steps before this one belong to another design.
+    forgetBefore(state) {
+        const i = this.history.indexOf(state)
+        if (i < 1 || this.cursor < i) return
+        this.history.splice(0, i)
+        this.cursor -= i
+        this.#dropUnusedAssets()
+    }
+
     get canUndo() { return this.cursor > 0 || Boolean(this.timer) }
     get canRedo() { return this.cursor < this.history.length - 1 }
 
@@ -695,7 +739,7 @@ export class Editor extends EventTarget {
         }
         this.title = project.title ?? ""
         const { width, height, background = null, grid = false } = project.page
-        await this.restore({ page: { width, height, background, grid }, objects: project.objects.map(safe).filter(Boolean) })
+        await this.restore({ page: { width, height, background: safeBackground(background), grid }, objects: project.objects.map(safe).filter(Boolean) })
         this.history = []
         this.cursor = -1
         this.commit()
@@ -744,7 +788,7 @@ export class Editor extends EventTarget {
         c.viewportTransform = [1, 0, 0, 1, 0, 0]
         try {
             const svg = c.toSVG({ width, height, viewBox: { x: 0, y: 0, width, height } })
-            return background && !transparent ? svg.replace("</defs>", `</defs>\n<rect width="${width}" height="${height}" fill="${background}"/>`) : svg
+            return background && !transparent ? svg.replace("</defs>", `</defs>\n${pageSVG(background, width, height)}`) : svg
         } finally {
             c.setViewportTransform(view)
             this.select(selected)

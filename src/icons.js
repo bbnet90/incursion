@@ -1,3 +1,9 @@
+import i_images from "lucide-static/icons/images.svg"
+import i_blend from "lucide-static/icons/blend.svg"
+import i_arrow_down from "lucide-static/icons/arrow-down.svg"
+import i_arrow_right from "lucide-static/icons/arrow-right.svg"
+import i_arrow_down_right from "lucide-static/icons/arrow-down-right.svg"
+import i_arrow_up_right from "lucide-static/icons/arrow-up-right.svg"
 import i_layout_template from "lucide-static/icons/layout-template.svg"
 import i_type from "lucide-static/icons/type.svg"
 import i_image from "lucide-static/icons/image.svg"
@@ -74,6 +80,12 @@ import i_sparkles from "lucide-static/icons/sparkles.svg"
 
 // Lucide icons, ISC licence.
 const ICONS = {
+    "images": i_images,
+    "blend": i_blend,
+    "arrow-down": i_arrow_down,
+    "arrow-right": i_arrow_right,
+    "arrow-down-right": i_arrow_down_right,
+    "arrow-up-right": i_arrow_up_right,
     "layout-template": i_layout_template,
     "type": i_type,
     "image": i_image,

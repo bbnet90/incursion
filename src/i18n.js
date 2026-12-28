@@ -1,5 +1,8 @@
 // All words on the screen. English first; other languages fall back to it.
 const en = {
+    mine: "My designs", newDesign: "New design", mineNone: "Your designs will be kept here by themselves.", openNow: "Open now", sureDelete: "Delete?", mineFailed: "This design could not be opened.",
+    mineStays: "They are kept only on this device, inside this app. To move one or keep a copy, use Save project.", keptDesign: "Your earlier design is in My designs.",
+    gradient: "Colour blend", oneColor: "One colour", "to-down": "Down", "to-right": "To the right", "to-down-right": "Down to the right", "to-up-right": "Up to the right",
     pageShape: "Page shape", otherShape: "Other shape", shapeWrong: "Write the shape like 9:16.", hideMenu: "Hide menu",
     ai: "AI", aiTitle: "Make a design with AI", aiMake: "Make it", aiWorking: "Working… press to stop", aiMade: "Made with AI", aiNone: "Your AI designs will be kept here.",
     aiExample: "For example: a round badge for a tennis club called Ace",
@@ -66,6 +69,9 @@ const en = {
 }
 
 const tr = {
+    mine: "Tasarımlarım", newDesign: "Yeni tasarım", mineNone: "Tasarımların burada kendiliğinden saklanır.", openNow: "Şu an açık", sureDelete: "Silinsin mi?", mineFailed: "Bu tasarım açılamadı.",
+    mineStays: "Yalnızca bu cihazda, bu uygulamanın içinde saklanır. Taşımak ya da yedeklemek için Projeyi kaydet düğmesini kullan.", keptDesign: "Önceki tasarımın Tasarımlarım bölümünde.",
+    gradient: "Renk geçişi", oneColor: "Tek renk", "to-down": "Aşağı doğru", "to-right": "Sağa doğru", "to-down-right": "Sağ alta doğru", "to-up-right": "Sağ üste doğru",
     pageShape: "Sayfa oranı", otherShape: "Başka oran", shapeWrong: "Oranı 9:16 gibi yaz.", hideMenu: "Menüyü gizle",
     ai: "Yapay zekâ", aiTitle: "Yapay zekâyla tasarım yap", aiMake: "Oluştur", aiWorking: "Çalışıyor… durdurmak için bas", aiMade: "Yapay zekâyla yapılanlar", aiNone: "Yapay zekâ tasarımların burada durur.",
     aiExample: "Örneğin: As adlı tenis kulübü için yuvarlak bir rozet",

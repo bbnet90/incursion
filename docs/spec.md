@@ -13,8 +13,9 @@ One offline HTML file (dist/tasarim-atolyesi.html) opened with file:// in Firefo
 3. Photos: drag from the file manager, paste, file button. PNG/WebP/SVG transparency always preserved. Crop, flip, opacity, rounded corners, brightness, contrast, saturation, grayscale, blur. No background remover (decided 28 December).
 4. MS Paint tools: select, free-form select, crop, resize, rotate, flip, pencil, brushes (round, calligraphy, marker, crayon, airspray, watercolour), eraser, fill bucket, colour picker, magnifier, text, shapes with outline and fill, line size, colour 1 and colour 2, palette, undo, redo, rulers, gridlines.
    Shapes: line, curve, oval, rectangle, rounded rectangle, polygon, triangle, right triangle, diamond, pentagon, hexagon, arrows (4), stars (4, 5, 6 points), 3 callouts, heart, lightning.
-5. Export PNG (optional transparent background), JPG, WebP, SVG; scale 1x 2x 3x; copy to clipboard. Save and open a project file (.json), autosave in IndexedDB.
-6. Smart alignment guides, snapping, keyboard shortcuts, multi-select, group, align and distribute, zoom and pan.
+5. Export PNG (optional transparent background), JPG, WebP, SVG; scale 1x 2x 3x; copy to clipboard. Save and open a project file (.json), autosave of every design in IndexedDB (My designs).
+6. Smart alignment guides, snapping, keyboard shortcuts, multi-select, group, align and distribute, zoom and pan, two-finger zoom on touch screens.
+7. Two-colour blends (4 directions) for the page and shapes.
 
 ## User experience
 Left: icon rail with a panel (Templates, Text, Photos, Shapes, Draw, Layers). Top: undo/redo, title, zoom, download. A contextual bar shows only the controls for the selected object. Every icon has a text label or tooltip. Keyboard reachable, visible focus.

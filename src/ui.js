@@ -2,12 +2,14 @@
 import { FabricImage, Group, IText, Path, Shadow } from "fabric"
 import { FONTS, SYSTEM_FONTS } from "./fonts.js"
 import { language, setLanguage, t } from "./i18n.js"
+import { DIRECTIONS, firstColor, gradientOf, GRADIENTS, shapeGradient } from "./gradient.js"
 import { icon } from "./icons.js"
 import { SHAPES, shapePath } from "./shapes.js"
 import { fitRect } from "./snap.js"
-import { loadDraft, loadMade, saveDraft, saveMade } from "./store.js"
+import { deleteDesign, lastDesign, listDesigns, loadDesign, loadMade, saveDesign, saveMade } from "./store.js"
 import { AI_MODELS, askDesign } from "./ai.js"
 import { DESIGNS, RATIOS, ratioSize, SIZES } from "./templates.js"
+import { newId } from "./editor.js"
 import { BRUSHES, rgba } from "./tools.js"
 
 const PALETTE = ["#000000", "#5f6368", "#b3261e", "#e4572e", "#f5a524", "#ffd21f", "#2e9e5b", "#0b7a5c", "#1677c9", "#1d2a44",
@@ -36,7 +38,8 @@ function svg(name) {
     return holder.content.firstChild
 }
 
-const hexOf = color => {
+const hexOf = fill => {
+    const color = firstColor(fill)
     if (typeof color !== "string" || color === "transparent") return "#000000"
     return "#" + rgba(color).slice(0, 3).map(v => v.toString(16).padStart(2, "0")).join("")
 }
@@ -45,6 +48,9 @@ export function startUI(editor, tools) {
     const state = { panel: "templates", type: "png", scale: 1, transparent: false, quality: 92, drawShapes: false }
     let popup = null, toastTimer = null, thumbs = null
     let generation = 0 // changes with every new design, so late photos do not land on it
+    let designId = newId() // where this design is kept in My designs
+    let untouched = null // the first step of a ready design: only looking at it does not keep it
+    let mine = [], asked = null // the list, and the design whose Delete was pressed once
 
     // ---- small parts ----
     function toast(message) {
@@ -206,33 +212,33 @@ export function startUI(editor, tools) {
     }
 
     async function useDesign(design) {
-        generation++
+        const mine = ++generation
         await Promise.all([...new Set(design.items.map(i => i.font).filter(Boolean))].map(f => fontReady(f)))
-        tools.use("select")
-        const { canvas } = editor
-        canvas.discardActiveObject()
-        const hadObjects = editor.objects.length > 0
-        canvas.remove(...editor.objects)
-        Object.assign(editor.page, { width: design.width, height: design.height, background: design.background })
-        for (const row of design.items) editor.add(designObject(row), { select: false, commit: false })
-        editor.commit()
-        editor.fit()
-        if (hadObjects) toast(t("replaceDesign"))
-        foldOnPhone()
+        if (mine === generation) startDesign(design, design.items)
     }
 
-    function newPage(width, height) {
+    const newPage = (width, height) => startDesign({ width, height, background: "#ffffff" })
+
+    // The design that was open goes to My designs. Only if that fails can Undo bring it back here.
+    function startDesign({ width, height, background }, items = [], keep = true) {
         generation++
         tools.use("select")
         editor.canvas.discardActiveObject()
-        const hadObjects = editor.objects.length > 0
+        const hadObjects = editor.objects.length > 0, kept = keep ? keepDesign() : Promise.resolve()
         editor.canvas.remove(...editor.objects)
-        Object.assign(editor.page, { width, height, background: "#ffffff" })
+        Object.assign(editor.page, { width, height, background })
+        for (const row of items) editor.add(designObject(row), { select: false, commit: false })
+        designId = newId()
         editor.title = ""
         document.querySelector("#top .title").value = ""
         editor.commit()
         editor.fit()
-        if (hadObjects) toast(t("replaceDesign"))
+        const first = untouched = editor.history[editor.cursor]
+        kept.then(saved => {
+            editor.forgetBefore(first)
+            history()
+            if (saved) toast(t("keptDesign"))
+        }, () => { if (hadObjects) toast(t("replaceDesign")) })
         foldOnPhone()
     }
 
@@ -423,26 +429,90 @@ export function startUI(editor, tools) {
         }
     }
 
-    async function openData(project) {
-        generation++
+    async function openData(project, id = newId()) {
+        const mine = ++generation
         const families = new Set()
         const visit = o => { if (o.fontFamily) families.add(o.fontFamily); o.objects?.forEach(visit) }
         project?.objects?.forEach?.(visit)
         await Promise.all([...families].map(f => fontReady(String(f))))
+        if (mine !== generation) return
+        if (tools.crop) tools.cancelCrop()
+        keepDesign().catch(() => {})
         await editor.open(project)
+        designId = id
+        untouched = null
         drawTop()
     }
 
+    // ---- My designs: every design is kept on this device by itself ----
     let saving = null
     function saveSoon() {
         clearTimeout(saving)
-        saving = setTimeout(async () => {
-            try { await saveDraft(editor.project()) } catch { if (!saveSoon.warned) { saveSoon.warned = true; toast(t("storageFailed")) } }
+        saving = setTimeout(() => {
+            // Not in the middle of a movement
+            if (editor.canvas._currentTransform) return saveSoon()
+            keepDesign().catch(() => { if (!saveSoon.warned) { saveSoon.warned = true; toast(t("storageFailed")) } })
         }, 800)
     }
 
+    // Reads the page at once, so it may change right after this call. An empty page is not worth a place in the list.
+    async function keepDesign() {
+        clearTimeout(saving)
+        saving = null
+        const id = designId
+        const changed = editor.history[editor.cursor] !== untouched || editor.timer || editor.active?.isEditing || editor.title
+        if (!mine.some(card => card.id === id) && (!editor.objects.length || !changed)) return false
+        const project = editor.project(), { width, height } = editor.page
+        const picture = editor.render({ scale: 300 / Math.max(width, height) }).toDataURL("image/webp", .85)
+        const words = editor.objects.find(o => o instanceof IText)?.text.replace(/\s+/g, " ").trim().slice(0, 40)
+        const card = { id, title: editor.title || words || "", width, height, time: Date.now(), picture }
+        await saveDesign(card, project)
+        mine = [card, ...mine.filter(c => c.id !== id)]
+        refreshMine()
+        return true
+    }
+
+    const refreshMine = () => { if (state.panel === "mine") drawPanel() }
+
+    async function openMine(id) {
+        if (id === designId) return foldOnPhone()
+        try {
+            const project = await loadDesign(id)
+            await openData(project, id)
+            foldOnPhone()
+        } catch {
+            toast(t("mineFailed"))
+        }
+    }
+
+    async function removeMine(id) {
+        if (asked !== id) { asked = id; return refreshMine() }
+        asked = null
+        if (id === designId) {
+            clearTimeout(saving)
+            startDesign({ ...editor.page, background: "#ffffff" }, [], false)
+        }
+        try {
+            await deleteDesign(id)
+            mine = mine.filter(card => card.id !== id)
+        } catch {
+            toast(t("storageFailed"))
+        }
+        refreshMine()
+    }
+
+    function mineCards() {
+        const day = new Intl.DateTimeFormat(language(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
+        return mine.map(card => h("div", { class: "made" },
+            h("button", { class: "card", type: "button", "aria-current": card.id === designId ? "true" : null, onclick: () => openMine(card.id) },
+                h("img", { src: card.picture, alt: "" }), h("span", {}, card.title || t("untitled"), h("small", {}, card.id === designId ? t("openNow") : day.format(card.time)))),
+            asked === card.id
+                ? h("button", { class: "sure", type: "button", onclick: () => removeMine(card.id) }, t("sureDelete"))
+                : button("x", t("remove"), () => removeMine(card.id))))
+    }
+
     // ---- left side ----
-    const PANELS = [["templates", "layout-template"], ["text", "type"], ["photos", "image"], ["shapes", "shapes"], ["draw", "brush"], ["layers", "layers"], ["ai", "sparkles"], ["page", "file"]]
+    const PANELS = [["mine", "images"], ["templates", "layout-template"], ["text", "type"], ["photos", "image"], ["shapes", "shapes"], ["draw", "brush"], ["layers", "layers"], ["ai", "sparkles"], ["page", "file"]]
 
     function drawRail() {
         $("rail").replaceChildren(...PANELS.map(([id, name]) => h("button", { type: "button", "aria-pressed": String(state.panel === id), onclick: () => showPanel(state.panel === id ? null : id) }, svg(name), t(id))))
@@ -454,6 +524,8 @@ export function startUI(editor, tools) {
         if (["draw", "shapes"].includes(state.panel) && id !== state.panel && tools.name !== "select") tools.use("select")
         if (id === "shapes" && state.drawShapes) tools.use("shape")
         state.panel = id
+        asked = null
+        if (id === "mine") keepDesign().catch(() => {})
         if (id === "draw" && tools.name === "select") tools.use("draw")
         drawRail()
         drawPanel()
@@ -464,6 +536,12 @@ export function startUI(editor, tools) {
     const foldOnPhone = () => { if (matchMedia("(max-width: 720px)").matches) showPanel(null) }
 
     const panels = {
+        mine: () => [
+            h("button", { class: "main wide", type: "button", onclick: () => showPanel("templates") }, svg("plus"), t("newDesign")),
+            h("h2", {}, t("mine")),
+            mine.length ? h("div", { class: "grid" }, mineCards()) : h("p", { class: "hint" }, t("mineNone")),
+            h("p", { class: "hint" }, t("mineStays"))
+        ],
         templates: () => [
             h("h2", {}, t("designs")), h("div", { class: "grid" }, thumbnails()),
             h("h2", {}, t("startBlank")),
@@ -562,7 +640,9 @@ export function startUI(editor, tools) {
             h("h2", {}, t("pageSize")), sizeForm(t("done"), (width, height) => { editor.resizePage(width, height); drawPanel() }, editor.page),
             h("h2", {}, t("pageColor")),
             h("div", { class: "row" }, colorInput(t("pageColor"), editor.page.background, c => editor.setPage({ background: c })), h("button", { class: "plain", type: "button", onclick: () => { editor.setPage({ background: null }); drawPanel() } }, t("noBackground"))),
-            palette(c => { editor.setPage({ background: c }); drawPanel() }), h("h2", {}, t("helpers")),
+            palette(c => { editor.setPage({ background: c }); drawPanel() }),
+            h("h2", {}, t("gradient")), gradientPart(() => editor.page.background, spec => { editor.setPage({ background: spec }); drawPanel() }),
+            h("h2", {}, t("helpers")),
             check(t("grid"), editor.page.grid, v => editor.setPage({ grid: v })), check(t("snap"), editor.snapping, v => { editor.snapping = v })
         ]
     }
@@ -595,6 +675,26 @@ export function startUI(editor, tools) {
         const w = field("width", now.width), ht = field("height", now.height)
         return h("form", { onsubmit: e => { e.preventDefault(); action(...[w, ht].map(x => Math.min(8000, Math.max(16, Math.round(Number(x.lastChild.value) || 16))))) } }, w, ht,
             h("button", { class: "plain wide", type: "submit", style: "margin-top:6px" }, label))
+    }
+
+    // Ready colour pairs; for the one in use also its two colours and its direction.
+    function gradientPart(read, apply) {
+        const box = h("div"), css = { down: "to bottom", right: "to right", "down-right": "to bottom right", "up-right": "to top right" }
+        const icons = { down: "arrow-down", right: "arrow-right", "down-right": "arrow-down-right", "up-right": "arrow-up-right" }
+        const draw = () => {
+            const now = gradientOf(read()), direction = now?.direction ?? "down"
+            const set = (change, again = true) => { apply({ direction, ...gradientOf(read()), ...change }); if (again) draw() }
+            box.replaceChildren(
+                h("div", { class: "grid four" }, GRADIENTS.map(([from, to]) => h("button", { class: "blend", type: "button", title: `${from} → ${to}`, "aria-label": `${t("gradient")} ${from} ${to}`,
+                    "aria-pressed": String(now?.from === from && now?.to === to), style: `background:linear-gradient(${css[direction]},${from},${to})`, onclick: () => set({ from, to }) }))),
+                ...(now ? [
+                    h("div", { class: "row" }, h("div", { class: "pair" }, colorInput(t("color1"), now.from, c => set({ from: c }, false)), button("arrow-left-right", t("swap"), () => set({ from: gradientOf(read()).to, to: gradientOf(read()).from })), colorInput(t("color2"), now.to, c => set({ to: c }, false))),
+                        h("button", { class: "plain", type: "button", onclick: () => { apply(gradientOf(read()).from); draw() } }, t("oneColor"))),
+                    h("div", { class: "row tight", style: "justify-content:flex-start" }, Object.keys(DIRECTIONS).map(d => button(icons[d], t("to-" + d), () => set({ direction: d }), { "aria-pressed": String(d === direction) })))
+                ] : []))
+        }
+        draw()
+        return box
     }
 
     function colorPart() {
@@ -740,6 +840,7 @@ export function startUI(editor, tools) {
             const open = o.fill === null || o.shapeId === "line" || o.shapeId === "curve"
             if (!open) parts.push(colorInput(t("color"), o.fill, c => editor.update({ fill: c })), button("square", t("noBackground"), () => { editor.update({ fill: "transparent", ...(o.stroke ? {} : { stroke: hexOf(o.fill), strokeWidth: 8 }) }); drawBar() }))
             else parts.push(colorInput(t("color"), o.stroke, c => editor.update({ stroke: c })))
+            if (!open) parts.push(pop("gradient", "blend", t("gradient"), () => gradientPart(() => o.fill, fill => editor.update({ fill: typeof fill === "string" ? fill : shapeGradient(fill) }))))
             parts.push(pop("outline", "sliders-horizontal", t("outline"), () => outlinePart(o)))
         }
         if (parts.length) parts.push(gap())
@@ -875,7 +976,9 @@ export function startUI(editor, tools) {
     drawAll()
     setTheme(theme === "dark" ? "dark" : "light")
     drawBar()
-    loadDraft().then(async draft => {
-        if (draft?.objects?.length && !editor.objects.length) { await openData(draft); toast(t("restored")) }
-    }).catch(() => {}).finally(() => { document.documentElement.dataset.ready = "true" })
+    addEventListener("visibilitychange", () => { if (document.hidden && saving) keepDesign().catch(() => {}) })
+    listDesigns().then(list => { mine = [...mine, ...list.filter(card => !mine.some(m => m.id === card.id))]; refreshMine() }).catch(() => {})
+        .then(lastDesign).then(async ({ id, project }) => {
+            if (project?.objects?.length && !editor.objects.length) { await openData(project, id ?? newId()); toast(t("restored")) }
+        }).catch(() => {}).finally(() => { document.documentElement.dataset.ready = "true" })
 }

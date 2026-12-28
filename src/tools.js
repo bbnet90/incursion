@@ -1,6 +1,7 @@
 // Drawing tools. Every stroke, shape or filled area becomes its own object on the page.
 import { FabricImage, IText, Path, Point } from "fabric"
 import { canvasOf } from "./editor.js"
+import { firstColor } from "./gradient.js"
 import { floodMask, growMask, maskBounds, maskToImage, trimBounds } from "./raster.js"
 import { polygonPath, shapePath } from "./shapes.js"
 
@@ -40,6 +41,8 @@ function nib(points, size) {
     return d
 }
 
+const TAPPED = new Set(["polygon", "fill", "pick", "zoom", "text"]) // act on one touch, without dragging
+
 export class Tools {
     constructor(editor) {
         this.editor = editor
@@ -50,6 +53,7 @@ export class Tools {
             shape: "rect", outline: false, fill: true, tolerance: 40, eraseAll: false
         }
         this.points = null
+        this.tap = null
         const c = this.canvas
         c.on("mouse:down", e => this.#down(e))
         c.on("mouse:move", e => this.#move(e))
@@ -57,6 +61,75 @@ export class Tools {
         c.on("mouse:dblclick", () => { if (this.name === "polygon") this.finish() })
         c.on("mouse:out", () => { if (!this.points) this.#clear() })
         c.on("after:render", () => { if (this.crop) this.#drawCrop() })
+        editor.addEventListener("view", () => { if (this.name === "polygon" && this.points) this.#polygon({ ...this.points.at(-1) }) })
+        this.#pinching()
+    }
+
+    // ---- two fingers: zoom and move the view, with any tool ----
+    #pinching() {
+        const { holder } = this.editor, c = this.canvas
+        let start = null, found = false
+        const fingers = e => [...e.touches].filter(f => holder.contains(f.target)).slice(0, 2)
+        const measure = ([a, b]) => {
+            const r = holder.getBoundingClientRect()
+            return { middle: { x: (a.clientX + b.clientX) / 2 - r.left, y: (a.clientY + b.clientY) / 2 - r.top }, gap: Math.max(10, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)) }
+        }
+        const stop = e => { e.preventDefault(); e.stopPropagation() }
+        const begin = pair => { start = { ...measure(pair), view: [...c.viewportTransform] } }
+        const down = e => {
+            const pair = fingers(e)
+            if (!this.pinched && pair.length < 2) return
+            stop(e)
+            if (!this.pinched) {
+                this.pinched = true
+                this.#interrupt()
+                // Lifting the last finger must not choose or open what is under it.
+                found = c.skipTargetFind
+                c.skipTargetFind = true
+            }
+            if (pair.length === 2) begin(pair)
+        }
+        const move = e => {
+            if (!this.pinched) return
+            stop(e)
+            const pair = fingers(e)
+            if (pair.length < 2 || !start) return
+            const now = measure(pair)
+            this.editor.pinch(start, now.middle, now.gap / start.gap)
+        }
+        const up = e => {
+            if (!this.pinched) return
+            const pair = fingers(e)
+            if (pair.length === 2) begin(pair)
+            else start = null
+            // Fabric must hear about the last finger, or it keeps waiting for it.
+            if (e.touches.length) stop(e)
+        }
+        const done = e => {
+            if (e.touches.length) return
+            if (e.type === "touchcancel") {
+                this.#interrupt()
+                if (c.mainTouchId !== undefined) c._onTouchEnd(e)
+            }
+            if (!this.pinched) return
+            this.pinched = false
+            c.skipTargetFind = found
+        }
+        const early = { capture: true, passive: false }
+        holder.addEventListener("touchstart", down, early)
+        holder.addEventListener("touchmove", move, early)
+        holder.addEventListener("touchend", up, early)
+        // After Fabric's own listener on the document
+        addEventListener("touchend", done)
+        addEventListener("touchcancel", done)
+    }
+
+    // Forget what the first finger began. The corners of a free polygon stay.
+    #interrupt() {
+        this.pan = this.tap = null
+        if (this.crop?.drag) Object.assign(this.crop, { box: this.crop.drag.box, drag: null })
+        if (this.name !== "polygon") { this.points = null; this.#clear() }
+        this.editor.cancelDrag()
     }
 
     use(name) {
@@ -121,6 +194,12 @@ export class Tools {
         const p = this.#at(e)
         if (this.crop) return this.#cropDown(p)
         const second = e.button === 2
+        if (TAPPED.has(this.name)) {
+            // A finger on the screen can be the first of two: wait until it is lifted.
+            if (e.type === "touchstart") this.tap = p
+            else this.#tapped(p, second, e.altKey)
+            return
+        }
         switch (this.name) {
             case "draw": case "erase": {
                 this.points = [p]
@@ -130,10 +209,16 @@ export class Tools {
                 break
             }
             case "shape": case "lasso": this.points = [p]; this.anchor = p; break
+        }
+    }
+
+    #tapped(p, second, alt) {
+        const [x, y] = this.#viewport(p)
+        switch (this.name) {
             case "polygon": (this.points ??= []).push(p); this.#polygon(p); break
             case "fill": this.fill(p, second ? this.options.color2 : this.options.color1); break
             case "pick": this.pick(p, second); break
-            case "zoom": this.editor.zoomTo(this.editor.zoom * (e.altKey || second ? 1 / 1.5 : 1.5), this.canvas.getViewportPoint(e)); break
+            case "zoom": this.editor.zoomTo(this.editor.zoom * (alt || second ? 1 / 1.5 : 1.5), { x, y }); break
             case "text": this.#placeText(p); break
         }
     }
@@ -162,6 +247,7 @@ export class Tools {
     #up({ e }) {
         if (this.pan) { this.pan = null; this.canvas.setCursor(this.handPan || this.name === "pan" ? "grab" : this.canvas.defaultCursor); return }
         if (this.crop) { this.crop.drag = null; return }
+        if (this.tap) { const p = this.tap; this.tap = null; return this.#tapped(p, false, false) }
         if (!this.points || this.name === "polygon") return
         const points = this.points, p = this.#at(e)
         this.points = null
@@ -188,7 +274,7 @@ export class Tools {
         const { size, brush, opacity } = this.options
         if (this.name === "erase") {
             this.#preview(ctx => {
-                ctx.strokeStyle = this.editor.page.background || "#ffffff"
+                ctx.strokeStyle = firstColor(this.editor.page.background) || "#ffffff"
                 ctx.globalAlpha = .85
                 ctx.lineWidth = size
                 ctx.lineCap = ctx.lineJoin = "round"
