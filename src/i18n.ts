@@ -55,7 +55,7 @@ const en: Dict = {
     fileType: "File type", scale: "Size", transparent: "See-through background", copyImage: "Copy as picture", quality: "Quality",
     pngHint: "Best for most things", jpgHint: "Small file, no transparency", webpHint: "Small file for the web", svgHint: "For printing and other design apps",
     // messages
-    saved: "Saved: {0}", copied: "Copied. You can paste it in another app.", copyFailed: "Copying is not possible here. Use Download.",
+    saved: "Saved: {0}", preparing: "Preparing the picture…", copied: "Copied. You can paste it in another app.", copyFailed: "Copying is not possible here. Use Download.",
     openFailed: "This file is not a design made with this app.", photoFailed: "{0} could not be opened as a photo.", exportFailed: "The picture could not be made. Try a smaller size.",
     restored: "Your last design is back.", eraseNothing: "There is no drawing here to erase. To erase photos or text, turn on the option in the Draw panel.",
     storageFailed: "Autosave is not working here. Use Save project to keep your design.",
@@ -115,7 +115,7 @@ const tr: Dict = {
     arrange: "Sıra", alignTo: "Hizala", done: "Tamam", cancel: "Vazgeç", square: "Kare",
     fileType: "Dosya türü", scale: "Boyut", transparent: "Saydam arka plan", copyImage: "Resim olarak kopyala", quality: "Kalite",
     pngHint: "Çoğu iş için en iyisi", jpgHint: "Küçük dosya, saydamlık yok", webpHint: "Web için küçük dosya", svgHint: "Baskı ve başka tasarım programları için",
-    saved: "Kaydedildi: {0}", copied: "Kopyalandı. Başka bir programa yapıştırabilirsin.", copyFailed: "Burada kopyalanamıyor. İndir düğmesini kullan.",
+    saved: "Kaydedildi: {0}", preparing: "Resim hazırlanıyor…", copied: "Kopyalandı. Başka bir programa yapıştırabilirsin.", copyFailed: "Burada kopyalanamıyor. İndir düğmesini kullan.",
     openFailed: "Bu dosya bu uygulamayla yapılmış bir tasarım değil.", photoFailed: "{0} fotoğraf olarak açılamadı.", exportFailed: "Resim oluşturulamadı. Daha küçük bir boyut dene.",
     restored: "Son tasarımın geri geldi.", eraseNothing: "Burada silinecek çizim yok. Fotoğraf ya da yazı silmek için Çizim panelindeki seçeneği aç.",
     storageFailed: "Otomatik kayıt burada çalışmıyor. Tasarımını saklamak için Projeyi kaydet düğmesini kullan.",

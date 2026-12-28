@@ -10,6 +10,7 @@ import { deleteDesign, lastDesign, listDesigns, loadDesign, loadMade, saveDesign
 import { AI_MODELS, askDesign } from "./ai.ts"
 import { DESIGNS, RATIOS, ratioSize, SIZES } from "./templates.ts"
 import { newId } from "./editor.ts"
+import { dataURL, encode } from "./pictures.ts"
 import { BRUSHES, rgba } from "./tools.ts"
 import type { FabricObject, GroupProps, PathProps } from "fabric"
 import type { Background, Blend, Card, Design, Direction, Made, ObjectData, Page, Project, Row, State, TextRow, ToolName, XY } from "./types.ts"
@@ -421,20 +422,28 @@ export function startUI(editor: Editor, tools: Tools): void {
             g.fillStyle = "#ffffff"
             g.fillRect(0, 0, el.width, el.height)
         }
-        return new Promise<Blob>((resolve, reject) => el.toBlob(b => b ? resolve(b) : reject(new Error("export")), type, state.quality / 100))
+        return encode(el, type, type === "image/png" ? undefined : state.quality / 100)
     }
 
+    let downloading = false
     async function download() {
+        if (downloading) return
+        downloading = true
         const { type } = state
         ;(editor.active as IText | undefined)?.isEditing && (editor.active as IText).exitEditing()
         closePopup()
+        const slow = setTimeout(() => toast(t("preparing")), 300)
         try {
             if (type === "svg") return await saveBlob(new Blob([editor.toSVG(state.transparent)], { type: "image/svg+xml" }), fileName() + ".svg")
             const blob = await picture(type === "jpg" ? "image/jpeg" : "image/" + type, state.scale, state.transparent && type !== "jpg")
+            clearTimeout(slow)
             // A browser that cannot write WebP silently returns PNG.
             await saveBlob(blob, `${fileName()}.${type === "webp" && blob.type === "image/png" ? "png" : type}`)
         } catch {
             toast(t("exportFailed"))
+        } finally {
+            clearTimeout(slow)
+            downloading = false
         }
     }
 
@@ -442,9 +451,9 @@ export function startUI(editor: Editor, tools: Tools): void {
         closePopup()
         try {
             const native = (window as NativeWindow).webkit?.messageHandlers?.copy
-            const blob = await picture("image/png", 1, state.transparent)
+            const blob = picture("image/png", 1, state.transparent)
             if (native) {
-                const data = await new Promise<string>(resolve => { const r = new FileReader(); r.onload = () => resolve(r.result as string); r.readAsDataURL(blob) })
+                const data = await dataURL(await blob)
                 native.postMessage(data.slice(data.indexOf(",") + 1))
             } else await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })])
             toast(t("copied"))
@@ -453,7 +462,14 @@ export function startUI(editor: Editor, tools: Tools): void {
         }
     }
 
-    const saveProject = () => saveBlob(new Blob([JSON.stringify(editor.project())], { type: "application/json" }), fileName() + ".json")
+    async function saveProject() {
+        const name = fileName() + ".json"
+        try {
+            await saveBlob(new Blob([JSON.stringify(await editor.project())], { type: "application/json" }), name)
+        } catch {
+            toast(t("exportFailed"))
+        }
+    }
 
     async function openProject(file: File) {
         try {

@@ -2,10 +2,11 @@
 import {
     ActiveSelection, Canvas, FabricImage, FabricObject, Group, IText, Path, Point, Textbox, filters, util
 } from "fabric"
-import type { TMat2D } from "fabric"
+import type { ImageProps, TMat2D } from "fabric"
 import type { Background, ObjectData, Page, Project, State, XY } from "./types.ts"
 import type { Guide, Rect } from "./snap.ts"
 import { pageSVG, paintPage, safeBackground } from "./gradient.ts"
+import { Photo, dataURL, encode, setPhotoLookup } from "./pictures.ts"
 import { alignRects, distributeRects, snapAngle, snapRect } from "./snap.ts"
 
 interface DragTransform {
@@ -32,7 +33,18 @@ Object.assign(FabricObject.ownDefaults, {
 const EXTRA = ["uid", "name", "kind", "shapeId", "assetId", "userLocked", "radius"]
 FabricObject.customProperties = EXTRA
 
+// Fabric draws every object to a canvas of its own first. For a simple outline that is about ten times slower than
+// drawing it directly. Only where the two look different (see-through fill with an outline, shadow) is it still needed.
+const cached = Path.prototype.shouldCache
+Path.prototype.shouldCache = function (this: Path): boolean {
+    const plain = this.path.length < 200 && !this.shadow && (this.opacity === 1 || !this.hasFill() || !this.hasStroke())
+    if (!plain) return cached.call(this)
+    this.ownCaching = this.needsItsOwnCache()
+    return this.ownCaching
+}
+
 const MAX_HISTORY = 80
+const MAX_CANVAS_PIXELS = 40_000_000
 const clampZoom = (zoom: number): number => Math.min(16, Math.max(.03, zoom))
 let counter = 0
 export const newId = (): string => Date.now().toString(36) + (counter++).toString(36)
@@ -133,6 +145,8 @@ export class Editor extends EventTarget {
     declare canvas: PageCanvas
     declare page: Page
     declare assets: Map<string, string>
+    declare canvases: Map<string, HTMLCanvasElement>
+    declare encodings: Map<string, Promise<string>>
     declare title?: string
     declare layerMode: boolean
     declare layerId: string | null
@@ -145,6 +159,8 @@ export class Editor extends EventTarget {
     declare busy: Promise<void>
     declare guides: Guide[]
     declare timer: ReturnType<typeof setTimeout> | null | undefined
+    declare adjustTarget: Photo | null
+    declare adjustTimer: ReturnType<typeof setTimeout> | null
     declare clipboard?: ObjectData[]
     declare pasteOffset: number
 
@@ -159,6 +175,12 @@ export class Editor extends EventTarget {
         this.canvas.page = this.page = { width: 1080, height: 1080, background: "#ffffff", grid: false }
         this.canvas.workspaceColor = "#efeef4"
         this.assets = new Map() // assetId -> data URL, shared by all undo steps
+        this.canvases = new Map() // assetId -> live canvas, in least- to most-recently-used order
+        this.encodings = new Map() // assetId -> running background PNG encode
+        setPhotoLookup({
+            url: id => this.assets.get(id),
+            canvas: id => this.#canvasFor(id),
+        })
         this.layerMode = false
         this.layerId = null
         this.snapping = true
@@ -167,6 +189,8 @@ export class Editor extends EventTarget {
         this.cursor = -1
         this.busy = Promise.resolve()
         this.guides = []
+        this.adjustTarget = null
+        this.adjustTimer = null
         this.#events()
         this.resize()
         this.commit()
@@ -184,6 +208,7 @@ export class Editor extends EventTarget {
         const c = this.canvas
         for (const type of ["selection:created", "selection:updated", "selection:cleared"] as const) {
             c.on(type, () => {
+                if (this.adjustTarget && !this.selected.includes(this.adjustTarget)) this.flushAdjust()
                 if (this.layerMode && this.selected.length === 1) this.layerId = this.selected[0].uid!
                 this.emit("selection")
             })
@@ -326,16 +351,62 @@ export class Editor extends EventTarget {
         return id
     }
 
-    async image(src: string, props: Record<string, unknown> = {}): Promise<FabricImage> {
+    #canvasFor(id: string): HTMLCanvasElement | undefined {
+        const el = this.canvases.get(id)
+        if (!el) return undefined
+        // Move to the end so eviction drops the least recently used canvases first.
+        this.canvases.delete(id)
+        this.canvases.set(id, el)
+        return el
+    }
+
+    async image(src: string, props: Record<string, unknown> = {}): Promise<Photo> {
         const element = await loadImage(src)
         // An SVG without a size reports 0 in some browsers.
         const width = element.naturalWidth || 512, height = element.naturalHeight || 512
         if (!element.naturalWidth) { element.width = width; element.height = height }
-        return new FabricImage(element, { width, height, assetId: this.keepAsset(src), kind: "image", ...props })
+        return new Photo(element, { width, height, assetId: this.keepAsset(src), kind: "image", ...props } as Partial<ImageProps>)
     }
 
-    // Puts a drawn canvas on the page as one object, at its original resolution.
-    async imageFromCanvas(el: HTMLCanvasElement, props?: Record<string, unknown>): Promise<FabricImage> { return this.image(el.toDataURL("image/png"), props) }
+    // Puts a drawn canvas on the page immediately and encodes its PNG in the background.
+    imageFromCanvas(el: HTMLCanvasElement, props: Record<string, unknown> = {}): Photo {
+        const id = newId()
+        this.canvases.set(id, el)
+        this.#encode(id, el)
+        return new Photo(el, { width: el.width, height: el.height, assetId: id, kind: "image", ...props } as Partial<ImageProps>)
+    }
+
+    // WebKit copies a big canvas for every frame, but not a loaded picture: put that in its place when it is ready.
+    async #settle(id: string, el: HTMLCanvasElement, url: string): Promise<void> {
+        const image = await loadImage(url).catch(() => null)
+        await image?.decode().catch(() => {})
+        if (!image) return
+        this.canvases.delete(id)
+        const visit = (o: FabricObject): void => {
+            if (o instanceof Group) o.getObjects().forEach(visit)
+            if (!(o instanceof Photo) || o.assetId !== id || o.getElement() !== el && !o.filters?.length) return
+            if (o === this.adjustTarget) this.flushAdjust()
+            o.setElement(image, { width: o.width, height: o.height })
+            o.dirty = true
+        }
+        this.objects.forEach(visit)
+        this.canvas.requestRenderAll()
+    }
+
+    #encode(id: string, el: HTMLCanvasElement): Promise<string> {
+        const task = encode(el, "image/png").then(dataURL)
+        this.encodings.set(id, task)
+        task.then(url => {
+            if (this.encodings.get(id) !== task) return
+            this.encodings.delete(id)
+            this.assets.set(id, url)
+            this.#trimCanvases()
+            this.#settle(id, el, url)
+        }, () => {
+            if (this.encodings.get(id) === task) this.encodings.delete(id)
+        })
+        return task
+    }
 
     replace(old: FabricObject, next: FabricObject, { select = true } = {}): void {
         const index = this.objects.indexOf(old)
@@ -577,6 +648,7 @@ export class Editor extends EventTarget {
     adjust(values: Partial<Adjustments>): void {
         const o = this.active
         if (!(o instanceof FabricImage)) return
+        if (this.adjustTarget && this.adjustTarget !== o) this.flushAdjust()
         const now = { ...this.adjustments(o), ...values }
         o.filters = [
             now.brightness && new filters.Brightness({ brightness: now.brightness }),
@@ -585,9 +657,30 @@ export class Editor extends EventTarget {
             now.blur && new filters.Blur({ blur: now.blur }),
             now.grayscale && new filters.Grayscale()
         ].filter(Boolean) as filters.BaseFilter<string>[]
-        o.applyFilters()
+        if (o instanceof Photo && o.previewFilters()) {
+            this.adjustTarget = o
+            clearTimeout(this.adjustTimer!)
+            this.adjustTimer = setTimeout(() => this.flushAdjust(), 250)
+        } else {
+            clearTimeout(this.adjustTimer!)
+            this.adjustTimer = null
+            this.adjustTarget = null
+            o.applyFilters()
+        }
         this.canvas.requestRenderAll()
         this.commitSoon()
+    }
+
+    flushAdjust(): void {
+        if (this.adjustTimer) {
+            clearTimeout(this.adjustTimer)
+            this.adjustTimer = null
+        }
+        const target = this.adjustTarget
+        this.adjustTarget = null
+        if (!target) return
+        target.finishPreview()
+        this.canvas.requestRenderAll()
     }
 
     adjustments(o: FabricImage): Adjustments {
@@ -665,7 +758,8 @@ export class Editor extends EventTarget {
     async unpack(list: ObjectData[]): Promise<FabricObject[]> {
         const fill = (data: ObjectData): ObjectData => {
             const copy = { ...data }
-            if (copy.assetId) copy.src = this.assets.get(copy.assetId) ?? ""
+            // Skip passing large data URLs when a live canvas is ready; Photo.fromObject falls back to assets if evicted.
+            if (copy.assetId) copy.src = this.canvases.has(copy.assetId) ? "" : this.assets.get(copy.assetId) ?? ""
             if (copy.objects) copy.objects = copy.objects.map(fill)
             return copy
         }
@@ -675,6 +769,7 @@ export class Editor extends EventTarget {
     }
 
     snapshot(): State {
+        this.flushAdjust()
         const selection = this.active instanceof ActiveSelection ? this.selected : null
         // toObject of a multi-selected item is relative to the selection.
         if (selection) this.canvas.discardActiveObject()
@@ -684,6 +779,7 @@ export class Editor extends EventTarget {
     }
 
     commit(): void {
+        this.flushAdjust()
         clearTimeout(this.timer!)
         this.timer = null
         if (this.restoring) return
@@ -696,6 +792,28 @@ export class Editor extends EventTarget {
         this.emit("change")
     }
 
+    // Release off-page live canvases that already have a PNG, keeping the newest up to 40 MP total.
+    #trimCanvases(): void {
+        const onPage = new Set<string>()
+        const visitObject = (o: FabricObject): void => {
+            if (o.assetId) onPage.add(o.assetId)
+            if (o instanceof Group) o.getObjects().forEach(visitObject)
+        }
+        this.objects.forEach(visitObject)
+        let pixels = 0
+        const evictable: [string, HTMLCanvasElement][] = []
+        for (const entry of [...this.canvases.entries()].reverse()) {
+            const [id, el] = entry
+            if (onPage.has(id) || !this.assets.has(id)) pixels += el.width * el.height
+            else evictable.push(entry)
+        }
+        for (const [id, el] of evictable) {
+            const px = el.width * el.height
+            if (pixels + px <= MAX_CANVAS_PIXELS) pixels += px
+            else this.canvases.delete(id)
+        }
+    }
+
     // Forget photos that no undo step and no copy needs any more.
     #dropUnusedAssets(): void {
         const used = new Set<string>()
@@ -703,10 +821,12 @@ export class Editor extends EventTarget {
         this.history.forEach(state => state.objects.forEach(visit))
         this.clipboard?.forEach(visit)
         const now = Date.now()
-        for (const id of this.assets.keys()) {
-            // A photo that is still being placed is not in any step yet.
-            if (!used.has(id) && now - parseInt(id.slice(0, 8), 36) > 60000) this.assets.delete(id)
-        }
+        // A photo that is still being placed is not in any step yet.
+        const stale = (id: string): boolean => !used.has(id) && now - parseInt(id.slice(0, 8), 36) > 60000
+        for (const id of [...this.assets.keys()]) if (stale(id)) this.assets.delete(id)
+        for (const id of [...this.canvases.keys()]) if (stale(id)) this.canvases.delete(id)
+        for (const id of [...this.encodings.keys()]) if (stale(id)) this.encodings.delete(id)
+        this.#trimCanvases()
     }
 
     commitSoon(): void {
@@ -727,6 +847,7 @@ export class Editor extends EventTarget {
     get canRedo(): boolean { return this.cursor < this.history.length - 1 }
 
     step(by: number): Promise<void> {
+        this.flushAdjust()
         if ((this.active as IText | undefined)?.isEditing) (this.active as IText).exitEditing()
         if (this.timer) this.commit()
         const next = this.cursor + by
@@ -738,6 +859,9 @@ export class Editor extends EventTarget {
     restore(state: State): Promise<void> {
         this.busy = this.busy.catch(() => {}).then(async () => {
             this.restoring = true
+            clearTimeout(this.adjustTimer!)
+            this.adjustTimer = null
+            this.adjustTarget = null
             try {
                 const resized = state.page.width !== this.page.width || state.page.height !== this.page.height
                 const objects = await this.unpack(state.objects)
@@ -759,14 +883,25 @@ export class Editor extends EventTarget {
         return this.busy
     }
 
-    project(): Project {
-        const state = this.snapshot(), used = new Set<string>()
+    async project(): Promise<Project> {
+        // Read the page and running encodings synchronously before the first await.
+        const state = this.snapshot(), title = this.title ?? "", used = new Set<string>()
         const visit = (data: ObjectData): void => { if (data.assetId) used.add(data.assetId); data.objects?.forEach(visit) }
         state.objects.forEach(visit)
-        return {
-            app: "tasarim-atolyesi", format: 1, title: this.title ?? "", ...state,
-            assets: Object.fromEntries([...this.assets].filter(([id]) => used.has(id)))
+        const ready: Record<string, string> = {}
+        const pending: [string, Promise<string>][] = []
+        for (const id of used) {
+            const src = this.assets.get(id)
+            if (src !== undefined) ready[id] = src
+            else {
+                // Not running any more means it failed: try once more rather than lose the picture.
+                const el = this.canvases.get(id), task = this.encodings.get(id) ?? (el && this.#encode(id, el))
+                if (task) pending.push([id, task])
+            }
         }
+        const finished = await Promise.all(pending.map(([id, task]) => task.then(url => [id, url] as const)))
+        for (const [id, url] of finished) ready[id] = url
+        return { app: "tasarim-atolyesi", format: 1, title, ...state, assets: ready }
     }
 
     async open(project: Project): Promise<void> {
@@ -812,6 +947,7 @@ export class Editor extends EventTarget {
 
     // The page as pixels, without handles, grid or anything outside it.
     render({ scale = 1, transparent = false, only = null }: { scale?: number; transparent?: boolean; only?: FabricObject[] | null } = {}): HTMLCanvasElement {
+        this.flushAdjust()
         const c = this.canvas, view = c.viewportTransform, hidden: FabricObject[] = []
         if (only) for (const o of this.objects) if (!only.includes(o) && o.visible) { hidden.push(o); o.visible = false }
         c.exporting = { transparent }
@@ -827,6 +963,7 @@ export class Editor extends EventTarget {
     }
 
     toSVG(transparent = false): string {
+        this.flushAdjust()
         const { width, height, background } = this.page, c = this.canvas, view = c.viewportTransform
         const selected = this.selected
         c.discardActiveObject()

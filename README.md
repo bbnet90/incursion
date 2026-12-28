@@ -52,6 +52,7 @@ The code is TypeScript. `npm run build` checks the types and puts everything int
 | `src/tools.ts` | drawing tools and crop |
 | `src/ui.ts` | buttons and panels |
 | `src/templates.ts` | page sizes and ready designs |
+| `src/pictures.ts` | photos, and turning drawings into picture files in the background |
 | `src/store.ts`, `gradient.ts` | My designs, colour blends |
 | `src/ai.ts` | instructions for the AI model, checking its answer |
 | `src/i18n.ts` | English and Turkish words |

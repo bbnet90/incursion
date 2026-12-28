@@ -423,7 +423,7 @@ test("AI: make a design, keep it, place it, ungroup it", async () => {
     assert.deepEqual(list.map(o => o.kind), ["shape", "shape", "text"])
     const text = await run(() => { const o = studio.editor.objects[2]; return [o.text, o.getScaledWidth() <= 470 * .756 + 3, o.getScaledHeight() <= 200 * .756 + 3, o.getScaledHeight() > 100 * .756] })
     assert.deepEqual(text, ["ACE CLUB", true, true, true])
-    assert.ok(!(await run(() => JSON.stringify(studio.editor.project()))).includes("sk-or-test"), "the key is not in the project")
+    assert.ok(!(await run(async () => JSON.stringify(await studio.editor.project()))).includes("sk-or-test"), "the key is not in the project")
     await page.waitForTimeout(300)
     await page.reload()
     await page.waitForSelector("html[data-ready]")
@@ -616,7 +616,7 @@ test("My designs: a new page keeps the old one, and both can be opened, changed 
 
 test("the only design of an older version moves into My designs", async () => {
     await rect(100, 100, 200, 200)
-    const project = await run(() => ({ ...studio.editor.project(), title: "Old one" }))
+    const project = await run(async () => ({ ...await studio.editor.project(), title: "Old one" }))
     await page.waitForTimeout(1000)
     const store = (action, value) => run(([action, value]) => new Promise((resolve, reject) => {
         const open = indexedDB.open("tasarim-atolyesi", 1)
@@ -684,7 +684,7 @@ test("colour blend on the page and on a shape: seen, saved, undone and in the SV
     await run(() => studio.editor.step(-1))
     close(await pixel(595, 595), [22, 119, 201, 255])
     // A file may not smuggle anything into the page colour
-    const odd = await run(async () => { const p = studio.editor.project(); p.page.background = { from: '"/><script>', to: "#000000", direction: "down" }; await studio.editor.open(p); return studio.editor.page.background })
+    const odd = await run(async () => { const p = await studio.editor.project(); p.page.background = { from: '"/><script>', to: "#000000", direction: "down" }; await studio.editor.open(p); return studio.editor.page.background })
     assert.equal(odd, null)
     clean()
 })
@@ -805,5 +805,143 @@ test("ready designs fit on their page", async () => {
         })
         assert.deepEqual(bad, [], await page.locator(".card span").nth(i).textContent())
     }
+    clean()
+})
+
+test("erasing a 4000x3000 photo returns before encoding finishes, supports immediate undo/redo, reload and project save", async () => {
+    const info = await run(async () => {
+        const { editor, tools } = studio
+        const c = document.createElement("canvas"); c.width = 4000; c.height = 3000
+        const g = c.getContext("2d")
+        const img = g.createImageData(4000, 3000), d = new Uint32Array(img.data.buffer)
+        // Varied pixels so PNG encoding takes real time while staying clearly non-white (low blue).
+        for (let y = 0; y < 3000; y++) for (let x = 0; x < 4000; x++) {
+            d[y * 4000 + x] = (255 << 24) | (((x * 7 ^ y * 13) & 63) << 16) | (((x * 3 + y * 5) & 127) << 8) | (200 + ((x ^ y) & 55))
+        }
+        g.putImageData(img, 0, 0)
+        const photo = editor.imageFromCanvas(c, { left: 0, top: 0, scaleX: 1080 / 4000, scaleY: 1080 / 4000 })
+        editor.add(photo)
+        const oldId = photo.assetId
+        tools.options.size = 120
+        tools.options.eraseAll = true
+        await tools.erase([{ x: 540, y: 100 }, { x: 540, y: 700 }])
+        const newId = editor.objects[0].assetId
+        const pendingBeforeDone = editor.encodings.has(newId) && !editor.assets.has(newId)
+        const px = () => [...editor.render().getContext("2d").getImageData(540, 400, 1, 1).data]
+        const erasedPixel = px()
+        await editor.step(-1)
+        const undonePixel = px()
+        await editor.step(1)
+        const redonePixel = px()
+        const saved = await editor.project()
+        return {
+            changedId: newId !== oldId,
+            pendingBeforeDone,
+            erasedPixel,
+            undonePixel,
+            redonePixel,
+            savedHasPng: saved.objects.filter(o => o.type === "Image").every(o => typeof saved.assets[o.assetId] === "string" && saved.assets[o.assetId].startsWith("data:image/png"))
+        }
+    })
+    assert.equal(info.changedId, true)
+    assert.equal(info.pendingBeforeDone, true)
+    assert.deepEqual(info.erasedPixel, [255, 255, 255, 255])
+    assert.ok(info.undonePixel[2] < 100, String(info.undonePixel))
+    assert.deepEqual(info.redonePixel, [255, 255, 255, 255])
+    assert.equal(info.savedHasPng, true)
+    await page.waitForTimeout(1100)
+    await page.reload()
+    await page.waitForSelector("html[data-ready]")
+    assert.deepEqual(await pixel(540, 400), [255, 255, 255, 255])
+    assert.ok((await pixel(100, 100))[2] < 100)
+    clean()
+})
+
+test("after 12 eraser strokes on a big photo, live canvases stay within the pixel limit", async () => {
+    const stats = await run(async () => {
+        const { editor, tools } = studio
+        const c = document.createElement("canvas"); c.width = 4000; c.height = 3000
+        const g = c.getContext("2d")
+        g.fillStyle = "#cc3344"; g.fillRect(0, 0, 4000, 3000)
+        editor.add(editor.imageFromCanvas(c, { left: 0, top: 0, scaleX: 1080 / 4000, scaleY: 1080 / 4000 }))
+        tools.options.size = 40
+        tools.options.eraseAll = true
+        for (let i = 0; i < 12; i++) {
+            const x = 100 + i * 70
+            await tools.erase([{ x, y: 100 }, { x, y: 200 }])
+        }
+        while (editor.encodings.size) await Promise.all([...editor.encodings.values()].map(p => p.catch(() => {})))
+        const idsInHistory = new Set(editor.history.flatMap(s => s.objects.map(o => o.assetId).filter(Boolean)))
+        const totalPixels = [...editor.canvases.values()].reduce((sum, el) => sum + el.width * el.height, 0)
+        const currentId = editor.objects[0].assetId
+        return { count: editor.canvases.size, totalPixels, idsInHistory: idsInHistory.size, page: editor.objects.length === 1 && Boolean(currentId) }
+    })
+    assert.ok(stats.idsInHistory >= 12, String(stats.idsInHistory))
+    assert.equal(stats.page, true)
+    assert.ok(stats.totalPixels <= 40_000_000, `${stats.count} / ${stats.totalPixels}`)
+    // In the end only finished pictures are left, and the one on the page still looks the same
+    await page.waitForFunction(() => !studio.editor.canvases.size && studio.editor.objects[0].getElement() instanceof HTMLImageElement)
+    assert.deepEqual([await pixel(870, 150), await pixel(500, 600)], [[255, 255, 255, 255], [204, 51, 68, 255]])
+    clean()
+})
+
+test("brightness preview equals full applyFilters after wait and on immediate export", async () => {
+    const src = await png(1600, 1200, "const gr=g.createLinearGradient(0,0,1600,1200);gr.addColorStop(0,'#cc2244');gr.addColorStop(0.5,'#22aa66');gr.addColorStop(1,'#3355dd');g.fillStyle=gr;g.fillRect(0,0,1600,1200)")
+    const result = await run(async src => {
+        const { editor } = studio
+        const photo = await editor.image(src, { left: 0, top: 0, scaleX: 0.5, scaleY: 0.5 })
+        editor.add(photo)
+        editor.select([photo])
+        const same = async (brightness) => {
+            const a = editor.render().getContext("2d").getImageData(0, 0, 800, 600).data
+            const fresh = await editor.image(src, { left: 0, top: 0, scaleX: 0.5, scaleY: 0.5 })
+            fresh.filters = [new photo.filters[0].constructor({ brightness })]
+            fresh.applyFilters()
+            editor.canvas.remove(photo)
+            editor.canvas.add(fresh)
+            const b = editor.render().getContext("2d").getImageData(0, 0, 800, 600).data
+            editor.canvas.remove(fresh)
+            editor.canvas.add(photo)
+            editor.select([photo])
+            for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return [i, a[i], b[i]]
+            return true
+        }
+        // Immediate export right after adjust (no wait)
+        editor.adjust({ brightness: 0.35 })
+        const immediatePreviewSize = Math.max(photo._element.width, photo._element.height)
+        const immediate = await same(0.35)
+        // Wait for the 250 ms full-size filter timer
+        editor.adjust({ brightness: -0.25 })
+        const previewSizeBeforeWait = Math.max(photo._element.width, photo._element.height)
+        await new Promise(r => setTimeout(r, 380))
+        const afterWaitSize = Math.max(photo._element.width, photo._element.height)
+        const afterWait = await same(-0.25)
+        return { immediatePreviewSize, immediate, previewSizeBeforeWait, afterWaitSize, afterWait }
+    }, src)
+    assert.ok(result.immediatePreviewSize <= 1000, String(result.immediatePreviewSize))
+    assert.equal(result.immediate, true)
+    assert.ok(result.previewSizeBeforeWait <= 1000, String(result.previewSizeBeforeWait))
+    assert.equal(result.afterWaitSize, 1600)
+    assert.equal(result.afterWait, true)
+    clean()
+})
+
+test("a save that waits for a picture never lands on top of a newer one", async () => {
+    await run(async () => {
+        const { editor, tools } = studio, c = document.createElement("canvas"); c.width = 4000; c.height = 3000
+        const g = c.getContext("2d"); g.fillStyle = "#cc3344"; g.fillRect(0, 0, 4000, 3000)
+        editor.add(editor.imageFromCanvas(c, { left: 0, top: 0, scaleX: .27, scaleY: .27 }))
+        await editor.project()
+        Object.defineProperty(document, "hidden", { value: true, configurable: true })
+        Object.assign(tools.options, { size: 200, eraseAll: true })
+        await tools.erase([{ x: 500, y: 300 }, { x: 510, y: 310 }])
+        dispatchEvent(new Event("visibilitychange")) // saved with a picture that is not ready
+        await editor.step(-1)
+        dispatchEvent(new Event("visibilitychange")) // saved again, nothing to wait for
+    })
+    await page.waitForTimeout(1500)
+    await page.reload()
+    await page.waitForSelector("html[data-ready]")
+    assert.deepEqual(await pixel(500, 300), [204, 51, 68, 255])
     clean()
 })

@@ -681,6 +681,7 @@ export class Tools {
     // ---- crop ----
     startCrop(target: FabricObject): void {
         if (!(target instanceof FabricImage)) return
+        this.editor.flushAdjust()
         this.use("select")
         const el = target.getElement() as HTMLImageElement, before = target.toObject()
         this.crop = { target, before: { cropX: before.cropX, cropY: before.cropY, width: before.width, height: before.height, left: target.left, top: target.top, angle: target.angle, clipPath: target.clipPath }, origin: target.getCenterPoint() } as CropState

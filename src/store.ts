@@ -29,13 +29,14 @@ async function run<T>(mode: IDBTransactionMode, action: (store: IDBObjectStore) 
 let queue: Promise<unknown> = Promise.resolve()
 const inTurn = <T>(action: () => Promise<T>): Promise<T> => (queue = queue.catch(() => {}).then(action)) as Promise<T>
 
+// The design may still be waiting for a picture: it keeps its place in the queue meanwhile.
 // card: { id, title, width, height, time, picture }
-export const saveDesign = (card: Card, project: Project): Promise<IDBValidKey> => inTurn(() => run("readwrite", store => {
-    store.put(project, "design:" + card.id)
+export const saveDesign = (card: Card, project: Promise<Project>): Promise<IDBValidKey> => inTurn(async () => { const ready = await project; return run("readwrite", store => {
+    store.put(ready, "design:" + card.id)
     store.put(card, "card:" + card.id)
     store.delete("last") // the only design of older versions: it has its own place now
     return store.put(card.id, "current")
-}))
+}) })
 export const deleteDesign = (id: string): Promise<void> => inTurn(() => run("readwrite", store => { store.delete("card:" + id); return store.delete("design:" + id) }))
 export const loadDesign = (id: string): Promise<Project | undefined> => inTurn(() => run<Project | undefined>("readonly", store => store.get("design:" + id)))
 export const listDesigns = async (): Promise<Card[]> => (await inTurn(() => run<Card[]>("readonly", store => store.getAll(IDBKeyRange.bound("card:", "card:\uffff"))))).sort((a, b) => b.time - a.time)
