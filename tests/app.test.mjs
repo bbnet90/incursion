@@ -789,7 +789,7 @@ test("Turkish: every word is translated, and the choice is remembered", async ()
 
 test("ready designs fit on their page", async () => {
     const n = await page.locator(".card").count()
-    assert.equal(n, 12)
+    assert.equal(n, 30)
     for (let i = 0; i < n; i++) {
         await page.locator(".card").nth(i).click()
         await page.waitForTimeout(150)
@@ -1647,7 +1647,7 @@ test("own fonts: add, use, reload, project file in fresh context, and broken fil
     // Add valid own font
     await page.setInputFiles("#fonts", fontPath)
     await page.waitForFunction(() => [...document.fonts].some(f => f.family === "My Custom Font" && f.status === "loaded"))
-    assert.equal(await page.locator("#panel h2", { hasText: "My fonts" }).count(), 1)
+    await page.locator("#panel h2", { hasText: "My fonts" }).waitFor()
     await page.locator("#panel .font-row .bigtext", { hasText: "My Custom Font" }).click()
     await page.waitForFunction(() => studio.editor.objects.length === 1)
     assert.equal(await run(() => studio.editor.objects[0].fontFamily), "My Custom Font")
@@ -2759,5 +2759,18 @@ test("retouching ends with the page: other page, colour picker, tiny photo", asy
     await run(() => studio.tools.startCutOut(studio.editor.objects[0]))
     await run(() => studio.editor.addPage())
     assert.deepEqual(await run(() => [studio.tools.name, studio.tools.cutTarget, studio.editor.objects.length]), ["select", null, 0])
+    clean()
+})
+
+test("all 30 ready designs are in the menu, with a picture and a Turkish name", async () => {
+    await panel("Templates")
+    const cards = page.locator("#panel .card")
+    assert.equal(await cards.count(), 30)
+    await page.waitForFunction(() => [...document.querySelectorAll("#panel .card img")].every(i => i.src.startsWith("data:image/png")))
+    const english = await cards.locator("span").allTextContents()
+    assert.equal(new Set(english).size, 30)
+    await page.locator("#top").getByRole("button", { name: "Türkçe" }).click()
+    const turkish = await cards.locator("span").allTextContents()
+    assert.deepEqual(turkish.filter((name, i) => name === english[i]), [])
     clean()
 })

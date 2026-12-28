@@ -159,6 +159,9 @@ const tr: Dict = {
     "Instagram post": "Instagram gönderisi", "Instagram story": "Instagram hikâyesi", "Poster (A4)": "Afiş (A4)", Presentation: "Sunum", Logo: "Logo", "Business card": "Kartvizit",
     "Match day": "Maç günü", "Coffee offer": "Kahve kampanyası", "Big sale": "Büyük indirim", Quote: "Alıntı", "Story: new post": "Hikâye: yeni gönderi", "Story: countdown": "Hikâye: geri sayım",
     "Event poster": "Etkinlik afişi", "Notice poster": "Duyuru afişi", "Price list": "Fiyat listesi", "Title slide": "Sunum kapağı", "Round logo": "Yuvarlak logo",
+    Birthday: "Doğum günü", "We are hiring": "İş ilanı", "Three tips": "Üç öneri", "New product": "Yeni ürün", "Story: question": "Hikâye: soru", "Story: discount": "Hikâye: indirim", "Story: invitation": "Hikâye: davetiye",
+    "Concert poster": "Konser afişi", "Course poster": "Kurs afişi", "Lost pet": "Kayıp ilanı", "Slide: list": "Slayt: liste", "Slide: big number": "Slayt: büyük sayı", "Slide: compare": "Slayt: karşılaştırma",
+    "Hexagon logo": "Altıgen logo", "Coffee logo": "Kahve logosu", "Letter logo": "Harf logosu", "Dark card": "Koyu kartvizit", "Thank you card": "Teşekkür kartı",
     keys: [["V", "Seç"], ["P", "Kalem"], ["E", "Silgi"], ["B", "Boya kovası"], ["G", "Gradyan"], ["I", "Renk al"], ["T", "Yazı"], ["L", "Serbest seç"], ["Z", "Büyüteç"],
         ["Boşluk + sürükle", "Görünümü kaydır"], ["Ctrl + tekerlek", "Yakınlaştır"], ["Ctrl + 0", "Sayfayı sığdır"], ["Ctrl + Z / Y", "Geri al / yinele"], ["Ctrl + C / V / D", "Kopyala / yapıştır / çoğalt"],
         ["Ctrl + G", "Grupla"], ["Ctrl + S", "Projeyi kaydet"], ["PageUp / PageDown", "Önceki / sonraki sayfa"], ["Delete", "Sil"], ["Oklar", "Biraz kaydır (Shift: daha çok)"], ["Çizerken Shift", "Kare ya da daire"], ["Taşırken Alt", "Hizalama kapalı"], ["Esc", "Vazgeç"]]

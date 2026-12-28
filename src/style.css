@@ -225,3 +225,4 @@ input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent);
     #pages .page-actions .icon { min-width: 30px; width: 30px; height: 32px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+#panel h3 { margin: 14px 0 8px; font-size: 13px; font-weight: 500; opacity: .75 }

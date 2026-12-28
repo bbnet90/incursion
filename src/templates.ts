@@ -112,5 +112,141 @@ export const DESIGNS: Design[] = [
         text("What you do", 102, 200, 800, 38, "#e4572e", "Space Grotesk"),
         text("phone\nemail\nwebsite", 102, 390, 700, 32, "#4a5162", "Space Grotesk", { line: 1.45 }),
         shape("diamond", 820, 370, 130, 130, "#1f2430")
+    ] },
+    // ---- posts ----
+    { name: "Birthday", width: 1080, height: 1080, background: "#ffd9e2", items: [
+        shape("oval", 90, 110, 200, 240, "#ff5c8a"), shape("oval", 790, 70, 200, 240, "#5b6cff"), shape("oval", 660, 190, 170, 204, "#ffc53d"),
+        shape("curve", 185, 350, 50, 160, null, { stroke: "#7a2743", strokeWidth: 5 }), shape("curve", 885, 310, 50, 190, null, { stroke: "#7a2743", strokeWidth: 5 }), shape("curve", 742, 394, 40, 120, null, { stroke: "#7a2743", strokeWidth: 5 }),
+        text("Happy\nBirthday", 90, 510, 900, 146, "#7a2743", "Pacifico", { align: "center", line: 1.3 }),
+        text("dear friend", 90, 965, 900, 60, "#ff5c8a", "Caveat", { align: "center", bold: true })
+    ] },
+    { name: "We are hiring", width: 1080, height: 1080, background: "#f2f0ff", items: [
+        shape("callout-rect", 80, 80, 920, 560, "#4b32c3"),
+        text("We are\nhiring", 150, 105, 780, 150, "#ffffff", "Space Grotesk", { bold: true, line: 1 }),
+        text("Barista, part time", 84, 710, 900, 74, "#1c1440", "Space Grotesk", { bold: true }),
+        text("Send your CV by 30 June", 84, 815, 900, 42, "#4f4775", "Space Grotesk"),
+        shape("roundrect", 84, 915, 380, 96, "#ffb02e"),
+        text("Apply now", 84, 938, 380, 42, "#1c1440", "Space Grotesk", { align: "center", bold: true })
+    ] },
+    { name: "Three tips", width: 1080, height: 1080, background: "#fff8ec", items: [
+        text("3 tips for a better morning", 80, 80, 920, 100, "#15323a", "DM Serif Display", { line: 1.05 }),
+        ...["Drink a glass of water", "Open the window", "Write down one goal"].flatMap((tip, i) => [
+            shape("oval", 80, 400 + i * 205, 140, 140, ["#ef6f4c", "#2a9d8f", "#e9b949"][i]),
+            text(String(i + 1), 80, 424 + i * 205, 140, 80, "#ffffff", "Poppins", { align: "center", bold: true }),
+            text(tip, 270, 440 + i * 205, 730, 50, "#15323a", "Poppins")
+        ])
+    ] },
+    { name: "New product", width: 1080, height: 1080, background: "#e7efe9", items: [
+        shape("roundrect", 540, 0, 540, 1080, "#2f5d50"),
+        shape("oval", 330, 300, 480, 480, "#f4b860"),
+        text("your\nphoto", 400, 455, 340, 72, "#2f5d50", "Poppins", { align: "center", bold: true, line: 1.1 }),
+        text("NEW", 60, 70, 460, 150, "#2f5d50", "Archivo Black"),
+        text("Olive oil soap", 60, 850, 440, 62, "#2f5d50", "Lora", { bold: true, line: 1.1 }),
+        text("150 TL", 600, 880, 420, 100, "#ffffff", "Archivo Black", { align: "right" })
+    ] },
+    // ---- stories ----
+    { name: "Story: question", width: 1080, height: 1920, background: "#ff7a59", items: [
+        shape("callout-oval", 90, 330, 900, 800, "#fff4e8"),
+        text("Tea or coffee?", 200, 530, 680, 150, "#5a1f10", "DM Serif Display", { align: "center", line: 1 }),
+        shape("roundrect", 110, 1290, 400, 170, "#5a1f10"), shape("roundrect", 570, 1290, 400, 170, "#ffd166"),
+        text("Tea", 110, 1335, 400, 66, "#ffffff", "Poppins", { align: "center", bold: true }),
+        text("Coffee", 570, 1335, 400, 66, "#5a1f10", "Poppins", { align: "center", bold: true }),
+        text("Send me your answer", 110, 1560, 860, 72, "#fff4e8", "Caveat", { align: "center", bold: true })
+    ] },
+    { name: "Story: discount", width: 1080, height: 1920, background: "#101820", items: [
+        shape("oval", -160, 420, 1400, 1080, "#fee715"),
+        text("TODAY ONLY", 90, 190, 900, 150, "#fee715", "Bebas Neue", { align: "center" }),
+        text("-30%", 40, 720, 1000, 340, "#101820", "Archivo Black", { align: "center" }),
+        text("on everything", 90, 1140, 900, 84, "#101820", "Poppins", { align: "center", bold: true }),
+        text("Show this story in the shop", 90, 1650, 900, 52, "#ffffff", "Poppins", { align: "center" })
+    ] },
+    { name: "Story: invitation", width: 1080, height: 1920, background: "#f6efe6", items: [
+        shape("roundrect", 80, 120, 920, 1680, null, { stroke: "#9c6b4f", strokeWidth: 6 }),
+        shape("heart", 460, 260, 160, 150, "#c4574a"),
+        text("Ada & Can", 130, 520, 820, 136, "#4b3327", "Playfair Display", { align: "center", bold: true }),
+        text("are getting married", 130, 730, 820, 84, "#9c6b4f", "Caveat", { align: "center" }),
+        shape("rect", 440, 920, 200, 5, "#9c6b4f"),
+        text("12 September\n18:30", 130, 1000, 820, 92, "#4b3327", "Lora", { align: "center", line: 1.35 }),
+        text("Garden house\nWe hope to see you there", 130, 1390, 820, 50, "#4b3327", "Lora", { align: "center", line: 1.5 })
+    ] },
+    // ---- posters ----
+    { name: "Concert poster", width: 2480, height: 3508, background: "#1a103c", items: [
+        ...[["#ff3d81", 2000], ["#ff8a3d", 1500], ["#ffd93d", 1000], ["#1a103c", 500]].map(([colour, size]) => shape("oval", 1240 - Number(size) / 2, 1750 - Number(size) / 2, Number(size), Number(size), String(colour))),
+        text("LIVE MUSIC", 140, 150, 2200, 560, "#ffffff", "Bebas Neue", { align: "center" }),
+        text("Friday 21:00", 140, 2880, 2200, 200, "#ffd93d", "Oswald", { align: "center", bold: true }),
+        text("Blue Room, tickets at the door", 140, 3180, 2200, 104, "#ffffff", "Oswald", { align: "center" })
+    ] },
+    { name: "Course poster", width: 2480, height: 3508, background: "#e8f1ff", items: [
+        shape("rect", 0, 0, 900, 3508, "#1746a2"),
+        shape("star4", 180, 260, 540, 540, "#ffd23f"), shape("hexagon", 180, 1060, 540, 540, "#ff7f51"), shape("triangle", 180, 1900, 540, 480, "#7ae7c7"), shape("oval", 180, 2660, 540, 540, "#e8f1ff"),
+        text("Drawing course", 1060, 260, 1340, 290, "#0d2350", "Poppins", { bold: true, line: 1.05 }),
+        text("For beginners", 1060, 1130, 1300, 140, "#1746a2", "Poppins"),
+        text("8 weeks\nTuesdays 18:00\nPaper and pencils included", 1060, 1560, 1300, 100, "#0d2350", "Poppins", { line: 1.6 }),
+        shape("roundrect", 1060, 2820, 1200, 320, "#ff7f51"),
+        text("Sign up now", 1060, 2900, 1200, 128, "#0d2350", "Poppins", { align: "center", bold: true })
+    ] },
+    { name: "Lost pet", width: 2480, height: 3508, background: "#fff6d6", items: [
+        shape("rect", 0, 0, 2480, 760, "#d7263d"),
+        text("LOST CAT", 100, 160, 2280, 400, "#ffffff", "Archivo Black", { align: "center" }),
+        shape("roundrect", 440, 900, 1600, 1240, "#e6d9a8"),
+        text("your photo", 440, 1430, 1600, 140, "#8a7a3d", "Poppins", { align: "center" }),
+        text("Answers to Pamuk", 100, 2240, 2280, 210, "#2b2118", "Poppins", { align: "center", bold: true }),
+        text("White, green eyes, blue collar.\nLast seen near the park.", 200, 2540, 2080, 110, "#2b2118", "Poppins", { align: "center", line: 1.45 }),
+        text("Call: 0000 000 00 00", 100, 3060, 2280, 190, "#d7263d", "Poppins", { align: "center", bold: true })
+    ] },
+    // ---- slides ----
+    { name: "Slide: list", width: 1920, height: 1080, background: "#ffffff", items: [
+        shape("rect", 0, 0, 1920, 270, "#0b7a5c"),
+        text("What we will talk about", 120, 85, 1680, 84, "#ffffff", "Space Grotesk", { bold: true }),
+        ...["The problem", "Our idea", "How it works", "Next steps"].flatMap((line, i) => [
+            text(`0${i + 1}`, 120, 365 + i * 165, 180, 80, "#0b7a5c", "Space Grotesk", { bold: true }),
+            text(line, 320, 378 + i * 165, 1400, 58, "#10231d", "Space Grotesk"),
+            ...(i < 3 ? [shape("rect", 120, 492 + i * 165, 1680, 3, "#d5e3dd")] : [])
+        ])
+    ] },
+    { name: "Slide: big number", width: 1920, height: 1080, background: "#14213d", items: [
+        shape("oval", 1180, 150, 780, 780, "#fca311"),
+        text("72%", 110, 230, 1060, 430, "#ffffff", "Archivo Black"),
+        text("of our visitors come back within a month", 124, 750, 900, 62, "#e5e5e5", "Inter", { line: 1.3 }),
+        text("Example number", 124, 970, 900, 30, "#fca311", "Inter", { bold: true }),
+        shape("arrow-up", 1420, 320, 300, 440, "#14213d")
+    ] },
+    { name: "Slide: compare", width: 1920, height: 1080, background: "#f7f7fb", items: [
+        text("Before and after", 120, 90, 1680, 96, "#22223b", "Poppins", { bold: true, align: "center" }),
+        shape("roundrect", 120, 290, 760, 670, "#ffffff", { stroke: "#c9c9dc", strokeWidth: 4 }), shape("roundrect", 1040, 290, 760, 670, "#5a4fcf"),
+        shape("arrow-right", 900, 580, 120, 90, "#22223b"),
+        text("Before", 190, 350, 620, 64, "#22223b", "Poppins", { bold: true }), text("After", 1110, 350, 620, 64, "#ffffff", "Poppins", { bold: true }),
+        text("Paper lists\nLong waiting\nMistakes", 190, 510, 620, 46, "#4a4e69", "Poppins", { line: 1.8 }), text("One simple app\nReady in minutes\nEverything checked", 1110, 510, 640, 46, "#ffffff", "Poppins", { line: 1.8 })
+    ] },
+    // ---- logos ----
+    { name: "Hexagon logo", width: 1000, height: 1000, background: null, items: [
+        shape("hexagon", 230, 90, 540, 500, "#ff6b35"), shape("lightning", 400, 180, 200, 320, "#ffffff"),
+        text("VOLTA", 50, 640, 900, 180, "#1b1b1e", "Archivo Black", { align: "center" }),
+        text("electric repairs", 50, 860, 900, 60, "#ff6b35", "Space Grotesk", { align: "center", bold: true })
+    ] },
+    { name: "Coffee logo", width: 1000, height: 1000, background: null, items: [
+        shape("oval", 90, 90, 820, 820, "#f3e3d0"),
+        shape("curve", 420, 200, 50, 110, null, { stroke: "#6b3e26", strokeWidth: 14 }), shape("curve", 520, 200, 50, 110, null, { stroke: "#6b3e26", strokeWidth: 14 }),
+        shape("oval", 590, 360, 150, 140, null, { stroke: "#6b3e26", strokeWidth: 26 }),
+        shape("roundrect", 330, 340, 330, 210, "#6b3e26"),
+        text("Little Cup", 140, 590, 720, 130, "#6b3e26", "Pacifico", { align: "center" })
+    ] },
+    { name: "Letter logo", width: 1000, height: 1000, background: null, items: [
+        shape("roundrect", 200, 90, 600, 600, "#0f766e"), shape("oval", 610, 500, 130, 130, "#fbbf24"),
+        text("M", 200, 130, 600, 440, "#ffffff", "Playfair Display", { align: "center", bold: true }),
+        text("Mira Studio", 50, 760, 900, 110, "#0f3d3a", "Playfair Display", { align: "center", bold: true })
+    ] },
+    // ---- cards ----
+    { name: "Dark card", width: 1050, height: 600, background: "#16161d", items: [
+        shape("oval", 690, -120, 520, 520, "#e0b25b"), shape("oval", 750, -60, 400, 400, "#16161d"),
+        text("Your Name", 70, 300, 800, 88, "#ffffff", "Playfair Display", { bold: true }),
+        text("What you do", 74, 415, 700, 36, "#e0b25b", "Lora"),
+        text("phone  ·  email  ·  website", 74, 505, 900, 28, "#b8b8c4", "Lora")
+    ] },
+    { name: "Thank you card", width: 1050, height: 600, background: "#fde8e4", items: [
+        shape("heart", 70, 60, 110, 102, "#e76f51"), shape("heart", 880, 440, 100, 92, "#2a9d8f"),
+        text("Thank you", 75, 170, 900, 140, "#264653", "Pacifico", { align: "center" }),
+        text("for your order", 75, 390, 900, 60, "#e76f51", "Caveat", { align: "center", bold: true }),
+        text("Your business name", 75, 500, 900, 28, "#264653", "Poppins", { align: "center" })
     ] }
 ]

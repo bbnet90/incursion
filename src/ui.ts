@@ -874,7 +874,7 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean; cl
             h("p", { class: "hint" }, t("mineStays"))
         ],
         templates: () => [
-            h("h2", {}, t("designs")), h("div", { class: "grid" }, thumbnails()),
+            h("h2", {}, t("designs")), ...designGroups(),
             h("h2", {}, t("startBlank")),
             h("div", { class: "sizes" }, SIZES.map(([name, w, ht]) => h("button", { type: "button", onclick: () => newPage(w, ht) }, t(name), h("small", {}, `${w} × ${ht}`)))),
             h("h2", {}, t("pageShape")), ...ratioPart((w, ht) => newPage(w, ht)),
@@ -1072,6 +1072,15 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean; cl
         editor.objects.forEach(visit)
         editor.pages.forEach((p, i) => { if (i !== editor.pageIndex) p.objects.forEach(visitData) })
         return [...found].filter(Boolean) as string[]
+    }
+
+    // The ready designs under the name of their page size
+    function designGroups(): HTMLElement[] {
+        const cards = thumbnails()
+        return SIZES.flatMap(([name, w, height]) => {
+            const mine = cards.filter((_, i) => DESIGNS[i].width === w && DESIGNS[i].height === height)
+            return mine.length ? [h("h3", {}, t(name)), h("div", { class: "grid" }, mine)] : []
+        })
     }
 
     // Small pictures of the ready designs, drawn once with the real shapes.
