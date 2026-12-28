@@ -2255,7 +2255,7 @@ test("gradient tool: shape, text, photo, drawing, line, group and empty area, ke
     await page.locator("#panel").getByRole("button", { name: "Horizontal", exact: true }).click()
     for (const [x, y] of [[160, 160], [440, 160], [300, 400]]) { await click(x, y); await settle() }
     // The crayon has holes: touch it where there is paint
-    const paint = await run(() => { const e = studio.editor, d = e.render().getContext("2d").getImageData(0, 0, 1080, 1080).data; for (let x = 700; x < 900; x++) if (d[(160 * 1080 + x) * 4 + 1] < 110 && d[(160 * 1080 + x + 1) * 4 + 1] < 110) return x; return 0 })
+    const paint = await run(() => { const e = studio.editor, d = e.render().getContext("2d").getImageData(0, 0, 1080, 1080).data; const g = x => d[(160 * 1080 + x) * 4 + 1]; let best = 700; for (let x = 700; x < 900; x++) if (g(x) + g(x + 1) < g(best) + g(best + 1)) best = x; return g(best) < 200 ? best : 0 })
     assert.ok(paint, "paint found")
     await click(paint, 160)
     await settle()
@@ -2265,7 +2265,7 @@ test("gradient tool: shape, text, photo, drawing, line, group and empty area, ke
         image.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(e.toSVG()); await image.decode()
         const c = document.createElement("canvas"); c.width = c.height = 1080; c.getContext("2d").drawImage(image, 0, 0, 1080, 1080)
         const at = g => [[65, 160], [255, 160], [345, 160], [535, 160], [90, 400], [510, 400]].map(p => [...g.getImageData(...p, 1, 1).data].slice(0, 3))
-        const sum = g => { const d = g.getImageData(600, 120, 380, 80).data; let left = [0, 0], right = [0, 0]; for (let i = 0; i < d.length; i += 4) if (d[i] < 200) { const s = (i / 4) % 380 < 120 ? left : (i / 4) % 380 > 260 ? right : null; if (s) { s[0] += d[i]; s[1]++ } } return [left[0] / left[1], right[0] / right[1]] }
+        const sum = g => { const d = g.getImageData(600, 120, 380, 80).data; let left = [0, 0], right = [0, 0]; for (let i = 0; i < d.length; i += 4) { const s = (i / 4) % 380 < 120 ? left : (i / 4) % 380 > 260 ? right : null; if (s) { s[0] += 255 - d[i]; s[1] += 255 - d[i + 1] } } return [left[0] / left[1], right[0] / right[1]] }
         const page = e.render().getContext("2d"), svg = c.getContext("2d")
         return [[at(page), sum(page)], [at(svg), sum(svg)]]
     })
@@ -2274,7 +2274,8 @@ test("gradient tool: shape, text, photo, drawing, line, group and empty area, ke
         near(0, [144, 183, 190], 8); near(1, [64, 123, 172], 8) // the photo stays visible under it
         near(2, [154, 219, 232], 10); near(3, [22, 119, 201], 10)
         near(4, [154, 219, 232], 14); near(5, [22, 119, 201], 14)
-        assert.ok(spray[0] - spray[1] > 15, `spray ${spray}`)
+        // red against green, the same however see-through the paint is
+        assert.ok(spray[0] - spray[1] > .4, `spray ${spray}`)
     } }
     right(await looks())
     await run(async () => studio.editor.open(await studio.editor.project()))
