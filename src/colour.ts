@@ -115,7 +115,7 @@ function makeEl<K extends keyof HTMLElementTagNameMap>(tag: K, className: string
     return el
 }
 
-export function colourPicker(options: PickerOptions): { el: HTMLElement, set: (colour: string) => void } {
+export function colourPicker(options: PickerOptions): { el: HTMLElement, set: (colour: string) => void, choose: (colour: string) => void } {
     let h = 0
     let s = 0
     let v = 0
@@ -269,9 +269,9 @@ export function colourPicker(options: PickerOptions): { el: HTMLElement, set: (c
             const ringRad = ringDeg * (Math.PI / 180)
             const sin = Math.sin(ringRad)
             const cos = Math.cos(ringRad)
-            // Position on the midline of the 14px ring without nested calc multiplication
-            ringHandle.style.left = `calc(${(50 + sin * 50).toFixed(4)}% - ${(sin * 7).toFixed(3)}px)`
-            ringHandle.style.top = `calc(${(50 - cos * 50).toFixed(4)}% + ${(cos * 7).toFixed(3)}px)`
+            // Position on the midline of the 16px ring without nested calc multiplication
+            ringHandle.style.left = `calc(${(50 + sin * 50).toFixed(4)}% - ${(sin * 8).toFixed(3)}px)`
+            ringHandle.style.top = `calc(${(50 - cos * 50).toFixed(4)}% + ${(cos * 8).toFixed(3)}px)`
             ringHandle.setAttribute("aria-valuenow", String(Math.round(a * 100)))
         }
 
@@ -562,5 +562,15 @@ export function colourPicker(options: PickerOptions): { el: HTMLElement, set: (c
 
     set(options.value)
 
-    return { el: root, set }
+    // A colour from outside, such as the pipette: the opacity stays, and it counts as chosen here.
+    function choose(colour: string): void {
+        const parsed = parseColour(colour)
+        if (!parsed) return
+        applyRgb(parsed.rgb)
+        render(true, true)
+        emitNow()
+        options.onDone?.()
+    }
+
+    return { el: root, set, choose }
 }

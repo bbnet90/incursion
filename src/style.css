@@ -270,8 +270,8 @@ input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent);
     inset: 0;
     border-radius: 50%;
     /* Single-layer radial mask avoids mask-composite differences across engines */
-    -webkit-mask-image: radial-gradient(closest-side, transparent calc(100% - 14px), #000 calc(100% - 13.5px), #000 100%, transparent 100%);
-    mask-image: radial-gradient(closest-side, transparent calc(100% - 14px), #000 calc(100% - 13.5px), #000 100%, transparent 100%);
+    -webkit-mask-image: radial-gradient(closest-side, transparent calc(100% - 16px), #000 calc(100% - 15.5px), #000 100%, transparent 100%);
+    mask-image: radial-gradient(closest-side, transparent calc(100% - 16px), #000 calc(100% - 15.5px), #000 100%, transparent 100%);
 }
 
 .cp-ring-fill {
@@ -304,8 +304,8 @@ input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent);
 }
 
 .cp-has-alpha .cp-disc {
-    width: 184px;
-    height: 184px;
+    width: 197px;
+    height: 197px;
 }
 
 .cp-disc-sat,
@@ -349,10 +349,13 @@ input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent);
 }
 
 .cp-disc-handle {
+    pointer-events: none; /* at the edge it lies over the ring */
     background-color: var(--cp-rgb);
 }
 
 .cp-ring-handle {
+    width: 16px;
+    height: 16px;
     background-color: var(--paper);
     background-image:
         linear-gradient(var(--cp-rgba), var(--cp-rgba)),
@@ -445,3 +448,10 @@ input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent);
 /* Gliding over the page after a click with the middle button */
 .glide { position: fixed; z-index: 15; width: 30px; height: 30px; margin: -15px 0 0 -15px; border-radius: 50%; background: var(--paper); border: 2px solid var(--ink); box-shadow: var(--lift); pointer-events: none; }
 .glide::after { content: ""; position: absolute; inset: 10px; border-radius: 50%; background: var(--ink); }
+
+/* Pipette and quick colours under the colour circle */
+.quick { display: flex; align-items: center; justify-content: space-between; }
+.quick .dot { width: 30px; height: 30px; padding: 0; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .15); }
+.quick .dot:hover { transform: scale(1.1); }
+.pipette { position: fixed; z-index: 14; cursor: crosshair; touch-action: none; }
+.pipette-colour { position: fixed; width: 44px; height: 44px; margin: -58px 0 0 14px; border-radius: 50%; border: 3px solid #fff; box-shadow: 0 0 0 1px rgba(0, 0, 0, .4), var(--lift); pointer-events: none; }

@@ -66,6 +66,7 @@ interface EditorState { panel: string | null; type: string; scale: number; trans
 
 const PALETTE = ["#000000", "#5f6368", "#b3261e", "#e4572e", "#f5a524", "#ffd21f", "#2e9e5b", "#0b7a5c", "#1677c9", "#1d2a44",
     "#ffffff", "#d5d9dc", "#f28f79", "#ffc9a9", "#fbe6a2", "#d9f24b", "#bfe8cf", "#9adbe8", "#c9b6ff", "#f5b5d0"]
+const QUICK = ["#ff2a2a", "#2f5bea", "#12d612", "#ffe81a"] // the dots under the colour circle
 const BRUSH_ICONS: Record<string, string> = { pencil: "pencil", brush: "brush", calligraphy: "pen-tool", marker: "highlighter", dotted: "ellipsis", crayon: "palette", charcoal: "pen-line", drybrush: "paintbrush", spray: "spray-can", airbrush: "wind", watercolor: "droplets", neon: "zap", sketch: "waypoints", confetti: "party-popper" }
 const TOOLS: [ToolName, string][] = [["select", "mouse-pointer-2"], ["lasso", "lasso"], ["erase", "eraser"], ["fill", "paint-bucket"], ["gradient", "blend"], ["pick", "pipette"], ["text", "type"], ["pan", "hand"], ["zoom", "zoom-in"]]
 
@@ -109,6 +110,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
     const state: EditorState = { panel: "templates", type: "png", scale: 1, transparent: false, editableText: true, quality: 92, drawShapes: false, pages: null }
     const live: Live = {}
     let picker: PopupState | null = null // the colour circle; it may stand on an open menu
+    let pipette: { sheet: HTMLElement; pick: HTMLElement } | null = null // choosing a colour from the page for it
     let popup: PopupState | null = null, toastTimer: ReturnType<typeof setTimeout> | null = null, thumbs: ThumbCard[] | null = null
     let generation = 0 // changes with every new design, so late photos do not land on it
     let designId = newId() // where this design is kept in My designs
@@ -167,10 +169,12 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
             onclick: () => {
                 if (picker?.anchor === box) return closePicker()
                 closePicker()
-                const { el } = colourPicker({
+                const { el, choose } = colourPicker({
                     value: now, alpha, words: { hue: t("hue"), saturation: t("saturation"), brightness: t("brightness"), opacity: t("opacity"), hex: t("hexColour") },
                     onInput: c => { now = c; box.classList.remove("empty"); box.style.setProperty("--now", c); oninput(c) }
                 })
+                const pick = button("pipette", t("pipette"), () => { if (pipette) stopPipette(); else startPipette(pick, choose) }, { "aria-pressed": "false" })
+                el.insertBefore(h("div", { class: "quick" }, pick, QUICK.map(c => h("button", { class: "dot", type: "button", style: `background:${c}`, title: c, "aria-label": c, onclick: () => choose(c) }))), el.querySelector(".cp-row"))
                 const pop = h("div", { class: "pop picker", role: "dialog", "aria-label": label }, el)
                 document.body.append(pop)
                 place(pop, box)
@@ -181,7 +185,46 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         return box
     }
 
+    // A sheet over the page takes the next click, so nothing on the page is moved or chosen by it.
+    function startPipette(pick: HTMLElement, choose: (c: string) => void) {
+        const area = editor.holder.getBoundingClientRect(), dot = h("div", { class: "pipette-colour", hidden: true })
+        let picture: ImageData | null = null
+        const look = () => { const el = editor.render(); picture = el.getContext("2d")!.getImageData(0, 0, el.width, el.height) }
+        const under = (e: PointerEvent): string | null => {
+            const v = editor.canvas.viewportTransform, box = editor.canvas.upperCanvasEl.getBoundingClientRect()
+            const x = Math.floor((e.clientX - box.left - v[4]) / v[0]), y = Math.floor((e.clientY - box.top - v[5]) / v[3])
+            if (!picture || x < 0 || y < 0 || x >= picture.width || y >= picture.height) return null
+            const i = (y * picture.width + x) * 4, d = picture.data
+            return d[i + 3] ? "#" + [d[i], d[i + 1], d[i + 2]].map(n => n.toString(16).padStart(2, "0")).join("") : "#ffffff"
+        }
+        const show = (e: PointerEvent) => {
+            const c = under(e)
+            dot.hidden = !c
+            if (c) dot.style.cssText = `left:${e.clientX}px;top:${e.clientY}px;background:${c}`
+        }
+        const sheet = h("div", {
+            class: "pipette", style: `left:${area.left}px;top:${area.top}px;width:${area.width}px;height:${area.height}px`,
+            onpointermove: (e: PointerEvent) => show(e), onpointerleave: () => { dot.hidden = true },
+            onpointerdown: (e: PointerEvent) => { if (e.button === 0) { e.preventDefault(); look(); show(e) } },
+            onpointerup: (e: PointerEvent) => {
+                const c = e.button === 0 ? under(e) : null
+                if (c) { stopPipette(); choose(c) }
+            }
+        }, dot)
+        look()
+        editor.holder.append(sheet)
+        pick.setAttribute("aria-pressed", "true")
+        pipette = { sheet, pick }
+    }
+
+    function stopPipette() {
+        pipette?.sheet.remove()
+        pipette?.pick.setAttribute("aria-pressed", "false")
+        pipette = null
+    }
+
     function closePicker() {
+        stopPipette()
         picker?.box.remove()
         picker?.anchor.setAttribute("aria-expanded", "false")
         picker = null
@@ -1954,6 +1997,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
 
     // The back button of the Android app: closes one open thing and answers true. False means nothing was open.
     function back(): boolean {
+        if (pipette) { stopPipette(); return true }
         if (picker) { closePicker(); return true }
         if (popup) { closePopup(); return true }
         if ((editor.active as IText | undefined)?.isEditing) { (editor.active as IText).exitEditing(); return true }
@@ -1969,6 +2013,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         ? OWN_KEYS.test((e as KeyboardEvent).key ?? "") : (e.target as Element).matches?.("input, select, textarea"))
     addEventListener("keydown", e => {
         if (e.key === "Escape") {
+            if (pipette) return stopPipette()
             if (picker) return closePicker()
             if (popup) return closePopup()
             if (!typing(e)) tools.cancel()
@@ -2301,7 +2346,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
     $("project")!.addEventListener("change", e => { if ((e.target as HTMLInputElement).files![0]) openProject((e.target as HTMLInputElement).files![0]); (e.target as HTMLInputElement).value = "" })
     addEventListener("pointerdown", e => {
         const on = e.target as Node
-        if (picker?.box.contains(on)) return
+        if (picker?.box.contains(on) || pipette?.sheet.contains(on)) return
         if (picker && !picker.anchor.contains(on)) closePicker()
         if (popup && !popup.box.contains(e.target as Node) && !popup.anchor.contains(e.target as Node)) closePopup()
     }, true)
