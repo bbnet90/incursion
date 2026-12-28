@@ -7,12 +7,13 @@ import type { Blend, Background, ObjectData, Page, PageGuides, Project, State, S
 import type { Guide, Rect } from "./snap.ts"
 import type { Slide, SlideText } from "./pptx.ts"
 import { exportOwnFonts, importOwnFonts, primaryFont } from "./fonts.ts"
-import { colourAt, gradientOf, pageSVG, paintPage, safeBackground, safeTint, shapeGradient, strokeGradient } from "./gradient.ts"
+import { bent, colourAt, gradientOf, pageSVG, paintPage, safeBackground, safeTint, shapeGradient, strokeGradient } from "./gradient.ts"
 import { Photo, dataURL, encode, setPhotoLookup } from "./pictures.ts"
 import { DEFAULT_CURVE, isDefaultCurve, safeCurve, safeNum, sharpenMatrix, temperatureMatrix, Tone } from "./tone.ts"
 import type { Curve } from "./tone.ts"
 import { trimBounds } from "./raster.ts"
 import { SHAPES, shapePath } from "./shapes.ts"
+import { BrushStroke, cutSVG, safeCuts, safeStroke } from "./vector.ts"
 import { alignRects, distributeRects, snapAngle, snapRect } from "./snap.ts"
 
 interface DragTransform {
@@ -36,7 +37,7 @@ Object.assign(FabricObject.ownDefaults, {
 })
 
 // Own fields that must survive saving, undo and copying.
-const EXTRA = ["uid", "name", "kind", "shapeId", "assetId", "maskId", "userLocked", "radius", "frame", "look", "curve", "boxWidth", "temperature", "sharpness", "tint"]
+const EXTRA = ["uid", "name", "kind", "shapeId", "assetId", "maskId", "userLocked", "radius", "frame", "look", "curve", "boxWidth", "temperature", "sharpness", "tint", "spec", "cuts"]
 FabricObject.customProperties = EXTRA
 
 const MAX_GUIDES = 50
@@ -305,7 +306,7 @@ export class CurvedText extends Textbox {
         const style = super.getCompleteStyleDeclaration(line, char)
         const blend = this.isCurved() && this.path ? gradientOf(style.fill) : null
         const place = blend && this.__charBounds?.[line]?.[char]
-        if (blend && place) style.fill = colourAt(blend, .5 + (place.renderLeft ?? 0) / this.path!.width, .5 + (place.renderTop ?? 0) / this.path!.height)
+        if (blend && place) style.fill = colourAt(blend, .5 + (place.renderLeft ?? 0) / this.path!.width, .5 + (place.renderTop ?? 0) / this.path!.height, this.path!.width, this.path!.height)
         return style
     }
 
@@ -345,22 +346,15 @@ export const isLook = (id: unknown): id is LookId => typeof id === "string" && O
 // Put CSS mix-blend-mode on the object's outer <g> so blended objects match the canvas in SVG.
 const baseSVG = FabricObject.prototype._createBaseSVGMarkup
 FabricObject.prototype._createBaseSVGMarkup = function (this: FabricObject, objectMarkup: string[], options?: Parameters<typeof baseSVG>[1]): string {
-    const out = baseSVG.call(this, objectMarkup, options)
+    const plain = baseSVG.call(this, objectMarkup, options)
+    // Inside the outer <g>, so that the shadow is that of the part that is left
+    const start = plain.indexOf(">") + 1, end = plain.lastIndexOf("</g>")
+    const out = this.cuts ? plain.slice(0, start) + "\n" + cutSVG(this, plain.slice(start, end)) + plain.slice(end) : plain
     const mode = safeBlend(this.globalCompositeOperation)
     if (mode === "source-over") return out
     const css = `mix-blend-mode: ${mode};`
     return out.replace(/^<g\b([^>]*)>/, (_, attrs: string) =>
         /style="/.test(attrs) ? `<g${attrs.replace('style="', `style="${css} `)}>` : `<g${attrs} style="${css}">`)
-}
-
-// Fabric draws every object to a canvas of its own first. For a simple outline that is about ten times slower than
-// drawing it directly. Only where the two look different (see-through fill with an outline, shadow) is it still needed.
-const cached = Path.prototype.shouldCache
-Path.prototype.shouldCache = function (this: Path): boolean {
-    const plain = this.path.length < 200 && !this.shadow && (this.opacity === 1 || !this.hasFill() || !this.hasStroke())
-    if (!plain) return cached.call(this)
-    this.ownCaching = this.needsItsOwnCache()
-    return this.ownCaching
 }
 
 const MAX_HISTORY = 80
@@ -497,6 +491,7 @@ class PageCanvas extends Canvas {
 class OffscreenPage extends StaticCanvas {
     declare page: Page
     declare transparent: boolean
+    exporting = true // never a copy that is only stretched
 
     _renderBackground(ctx: CanvasRenderingContext2D): void {
         if (!this.page.background || this.transparent) return
@@ -615,6 +610,14 @@ export class Editor extends EventTarget {
             this.emit("transform", { target })
         })
         c.on("object:scaling", ({ target }) => this.emit("transform", { target }))
+        // Alt + click reaches what lies behind something else.
+        let before: FabricObject | undefined
+        c.on("mouse:down:before", () => { before = this.active })
+        c.on("mouse:up", ({ e, isClick }) => {
+            if (!isClick || !e.altKey || !this.interactive || this.layerMode || c.skipTargetFind || (this.active as IText | undefined)?.isEditing) return
+            if ("button" in e && e.button) return
+            this.selectBelow(c.getScenePoint(e), before)
+        })
         c.on("mouse:up", () => { if (this.guides.length) { this.guides = []; c.requestRenderAll() } })
         c.on("after:render", ({ ctx }) => this.#drawGuides(ctx))
         c.on("mouse:wheel", ({ e }) => {
@@ -959,9 +962,9 @@ export class Editor extends EventTarget {
     paint(o: FabricObject, paint: Blend | string): void {
         const blend = typeof paint === "string" ? null : paint
         if (o instanceof Group) o.getObjects().forEach(child => this.paint(child, paint))
-        else if (o instanceof FabricImage) {
+        else if (o instanceof FabricImage || o instanceof BrushStroke) {
             const drawn = o.kind === "stroke" || o.kind === "fill"
-            if (blend) o.tint = { from: blend.from, to: blend.to, direction: blend.direction, strength: o.tint?.strength ?? (drawn ? 1 : .6) }
+            if (blend) o.tint = { ...blend, strength: o.tint?.strength ?? (drawn ? 1 : .6) }
             else o.tint = drawn ? { from: paint as string, to: paint as string, direction: "down", strength: 1 } : undefined
         } else {
             const line = () => o.set({ stroke: blend ? strokeGradient(blend, o.width, o.height, o.strokeWidth) : paint })
@@ -976,7 +979,7 @@ export class Editor extends EventTarget {
     paintOf(o: FabricObject | undefined): Blend | null {
         if (!o) return null
         if (o instanceof Group) return o.getObjects().map(child => this.paintOf(child)).find(Boolean) ?? null
-        if (o instanceof FabricImage) return o.tint && o.tint.from !== o.tint.to ? o.tint : null
+        if (o instanceof FabricImage || o instanceof BrushStroke) return o.tint && (o.tint.stops || o.tint.from !== o.tint.to) ? o.tint : null
         return gradientOf(!o.fill || o.fill === "transparent" ? o.stroke : o.fill)
     }
 
@@ -1117,16 +1120,46 @@ export class Editor extends EventTarget {
         this.clipboard = saved
     }
 
-    order(where: string): void {
+    // "front", "back", "up", "down", or a place counted from the back, starting with 1
+    order(where: string | number): void {
+        let moved = false
         const [picked] = this.#loose(list => {
-            const sorted = this.objects.filter(o => list.includes(o))
-            if (where === "front") sorted.forEach(o => this.canvas.bringObjectToFront(o))
-            if (where === "back") sorted.reverse().forEach(o => this.canvas.sendObjectToBack(o))
-            if (where === "up") sorted.reverse().forEach(o => this.canvas.bringObjectForward(o))
-            if (where === "down") sorted.forEach(o => this.canvas.sendObjectBackwards(o))
+            const all = [...this.objects], chosen = new Set(list), sorted = all.filter(o => chosen.has(o)), rest = all.filter(o => !chosen.has(o))
+            if (!sorted.length) return
+            let at: number // how many of the others end up below
+            if (typeof where === "number") at = Math.min(rest.length, Math.max(0, Math.round(where) - 1))
+            else if (where === "front") at = rest.length
+            else if (where === "back") at = 0
+            else {
+                // One step that can be seen: past the next item that touches this one. Without one, a plain step.
+                const rects = sorted.map(o => (o.setCoords(), this.#rect(o)))
+                const touches = (o: FabricObject): boolean => {
+                    if (o.visible === false) return false
+                    o.setCoords()
+                    const b = this.#rect(o)
+                    return rects.some(a => a.left < b.left + b.width && b.left < a.left + a.width && a.top < b.top + b.height && b.top < a.top + a.height)
+                }
+                const up = where === "up", edge = all.indexOf(up ? sorted.at(-1)! : sorted[0])
+                const beyond = up ? all.slice(edge + 1) : all.slice(0, edge).reverse()
+                const past = beyond.find(touches) ?? beyond[0]
+                at = past ? rest.indexOf(past) + (up ? 1 : 0) : up ? rest.length : 0
+            }
+            const next = [...rest.slice(0, at), ...sorted, ...rest.slice(at)]
+            next.forEach((o, i) => { if (this.canvas.item(i) !== o) { this.canvas.moveObjectTo(o, i); moved = true } })
         })
         this.select(picked)
-        this.commit()
+        if (moved) this.commit()
+    }
+
+    // The next item under this point, below the chosen one; from the lowest it goes back to the top.
+    selectBelow(p: XY, chosen: FabricObject | undefined): void {
+        const point = new Point(p.x, p.y), v = this.canvas.viewportTransform
+        const here = this.objects.filter(o => o.selectable && o.visible !== false && (o.setCoords(), o.containsPoint(point))
+            && (o instanceof IText || !this.canvas.isTargetTransparent(o, p.x * v[0] + v[4], p.y * v[3] + v[5]))).reverse()
+        if (!here.length) return
+        // Nothing chosen here yet: the first click takes the second one, because a plain click already takes the top one.
+        const at = here.indexOf(chosen!)
+        this.select([here[((at < 0 ? 0 : at) + 1) % here.length]])
     }
 
     moveTo(uid: string, index: number): void {
@@ -1761,6 +1794,14 @@ export class Editor extends EventTarget {
             if (data.type === "Image" && !this.assets.has(data.assetId!)) return null
             const { src, ...rest } = data
             if (rest.globalCompositeOperation !== undefined) rest.globalCompositeOperation = safeBlend(rest.globalCompositeOperation)
+            const cuts = safeCuts(rest.cuts)
+            if (cuts) rest.cuts = cuts; else delete rest.cuts
+            if (rest.type === "BrushStroke") {
+                const spec = safeStroke(rest.spec), tint = safeTint(rest.tint)
+                if (!spec) return null
+                rest.spec = spec
+                if (tint) rest.tint = tint; else delete rest.tint
+            }
             if (rest.type === "Image") {
                 if (rest.maskId !== undefined && (typeof rest.maskId !== "string" || !incoming.has(rest.maskId))) delete rest.maskId
                 if (rest.frame !== undefined && !isFrame(rest.frame)) { delete rest.frame; delete rest.clipPath }
@@ -1995,7 +2036,8 @@ export class Editor extends EventTarget {
             off.add(...objects)
             // PowerPoint cannot mix colours with what is below: up to the last such item the page becomes one picture.
             const mixed = editable ? objects.findLastIndex(o => !plain(o)) : objects.length - 1
-            if (mixed >= 0) await shoot(objects.slice(0, mixed + 1), "background", true)
+            // Nor can it turn a gradient
+            if (mixed >= 0 || bent(state.page.background)) await shoot(objects.slice(0, mixed + 1), "background", true)
             let waiting: FabricObject[] = []
             const rest = objects.slice(mixed + 1), many = rest.length > 60
             const flush = async (): Promise<void> => {
@@ -2020,7 +2062,7 @@ export class Editor extends EventTarget {
         if (!(o instanceof Textbox) || !o.text.trim() || o.curve || o.shadow || (o.stroke && o.strokeWidth) || o.flipX || o.flipY || Math.abs(o.skewX) > .1 || Math.abs(o.skewY) > .1) return null
         if (Math.abs(o.scaleX / o.scaleY - 1) > .01 || Object.values(o.styles ?? {}).some(line => Object.keys(line).length)) return null
         const blend = gradientOf(o.fill)
-        if (!blend && typeof o.fill !== "string") return null
+        if ((!blend && typeof o.fill !== "string") || bent(blend)) return null
         const color = blend ? "" : o.fill as string
         const paragraphs: string[][] = [[]]
         o.textLines.forEach((line, i) => {

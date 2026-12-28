@@ -2,7 +2,7 @@
 import { FabricImage, Group, IText, Path, Point, Shadow } from "fabric"
 import { exportOwnFonts, FONTS, SYSTEM_FONTS, addOwnFont, importOwnFonts, loadStoredFonts, ownFontNames, primaryFont, removeOwnFont } from "./fonts.ts"
 import { language, setLanguage, t } from "./i18n.ts"
-import { DIRECTIONS, firstColor, gradientOf, GRADIENTS } from "./gradient.ts"
+import { angleOf, cleanBlend, colourAt, DIRECTIONS, firstColor, gradientOf, GRADIENTS, MAX_STOPS, MAX_TURNS, reversed, stopsOf } from "./gradient.ts"
 import { icon } from "./icons.ts"
 import { SHAPES, shapePath } from "./shapes.ts"
 import { fitRect } from "./snap.ts"
@@ -13,6 +13,7 @@ import { DESIGNS, RATIOS, ratioSize, SIZES } from "./templates.ts"
 import { BLENDS, FRAMES, isClosedShape, LOOKS, newId, safeBlend, rgba } from "./editor.ts"
 import type { Editor, LookId } from "./editor.ts"
 import { dataURL, encode, Photo } from "./pictures.ts"
+import { BrushStroke } from "./vector.ts"
 import { DEFAULT_CURVE, safeCurve, sampleCurvePath } from "./tone.ts"
 import type { Curve } from "./tone.ts"
 import { makePDF, pointsOf } from "./pdf.ts"
@@ -21,7 +22,7 @@ import { fitSlide, makePPTX } from "./pptx.ts"
 import { makeZip } from "./zip.ts"
 import { BRUSHES } from "./tools.ts"
 import type { FabricObject, GroupProps, PathProps } from "fabric"
-import type { Background, Blend, Card, Design, Direction, Made, ObjectData, Page, Project, Row, State, Step, Studio, TextRow, ToolName, XY } from "./types.ts"
+import type { Background, Blend, Card, Design, Direction, Made, ObjectData, Page, Project, Row, State, Step, Stop, Studio, TextRow, ToolName, Turn, XY } from "./types.ts"
 import type { Tools } from "./tools.ts"
 
 type Child = Node | string | number | boolean | null | undefined | Child[]
@@ -923,7 +924,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
     const PANELS: [string, string][] = [["mine", "images"], ["templates", "layout-template"], ["text", "type"], ["photos", "image"], ["shapes", "shapes"], ["draw", "brush"], ["layers", "layers"], ["ai", "sparkles"], ["page", "file"]]
 
     function drawRail() {
-        $("rail")!.replaceChildren(...PANELS.map(([id, name]) => h("button", { type: "button", "aria-pressed": String(state.panel === id), onclick: () => showPanel(state.panel === id ? null : id) }, svg(name), t(id))))
+        $("rail")!.replaceChildren(...PANELS.map(([id, name], i) => h("button", { type: "button", "aria-pressed": String(state.panel === id), title: `${t(id)} (Ctrl + ${i + 1})`, "aria-keyshortcuts": `Control+${i + 1}`, onclick: () => showPanel(state.panel === id ? null : id) }, svg(name), t(id))))
     }
 
     function showPanel(id: string | null) {
@@ -1109,23 +1110,253 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
             h("button", { class: "plain wide", type: "submit", style: "margin-top:6px" }, label))
     }
 
-    // Ready colour pairs; for the one in use also its two colours and its direction. `off` names the button that takes the gradient away.
+    // Ready colours; for the ones in use also every colour with its place, the angle and the turns. `off` names the button that takes the gradient away.
     function gradientPart(read: () => unknown, apply: (spec: Blend | string) => void, off = t("oneColor")) {
-        const box = h("div"), css: Record<Direction, string> = { down: "to bottom", right: "to right", "down-right": "to bottom right", "up-right": "to top right", out: "" }
+        const box = h("div")
+        const css: Record<Direction, string> = { down: "to bottom", right: "to right", "down-right": "to bottom right", "up-right": "to top right", out: "" }
         const icons: Record<Direction, string> = { down: "arrow-down", right: "arrow-right", "down-right": "arrow-down-right", "up-right": "arrow-up-right", out: "circle-dot" }
+        const wrap = (deg: number) => ((deg % 360) + 360) % 360
+        const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v))
+        const samePreset = (b: Blend | null, colors: string[]) => {
+            if (!b) return false
+            const list = stopsOf(b)
+            return list.length === colors.length && list.every((s, i) => s.color.toLowerCase() === colors[i].toLowerCase() && Math.abs(s.at - i / (colors.length - 1)) < 1e-6)
+        }
         const draw = () => {
-            const now = gradientOf(read()), direction: Direction = now?.direction ?? "down"
-            // Two equal colours are no gradient any more for read(), but the buttons are still there.
-            let last = now
-            const set = (change: Partial<Blend>, again = true) => { last = { direction, ...last, ...gradientOf(read()), ...change } as Blend; apply(last); if (again) draw() }
-            box.replaceChildren(
-                h("div", { class: "grid four" }, GRADIENTS.map(([from, to]) => h("button", { class: "blend", type: "button", title: `${from} → ${to}`, "aria-label": `${t("gradient")} ${from} ${to}`,
-                    "aria-pressed": String(now?.from === from && now?.to === to), style: `background:${direction === "out" ? `radial-gradient(closest-side,${from},${to})` : `linear-gradient(${css[direction]},${from},${to})`}`, onclick: () => set({ from, to }) }))),
-                ...(now ? [
-                    h("div", { class: "row" }, h("div", { class: "pair" }, colorInput(t("color1"), now.from, c => set({ from: c }, false)), button("arrow-left-right", t("swap"), () => set({ from: last!.to, to: last!.from })), colorInput(t("color2"), now.to, c => set({ to: c }, false))),
-                        off && h("button", { class: "plain", type: "button", onclick: () => { apply(last!.from); draw() } }, off)),
-                    h("div", { class: "directions" }, (Object.keys(DIRECTIONS) as Direction[]).map(d => button(icons[d], t("to-" + d), () => set({ direction: d }), { text: true, "aria-pressed": String(d === direction) })))
-                ] : []))
+            const now = cleanBlend(gradientOf(read()))
+            let direction: Direction = now?.direction ?? "down"
+            let angle = now?.angle
+            // Keep rows in DOM order while editing so sorting does not retarget a focused input.
+            const stops: Stop[] = now ? stopsOf(now).map(s => ({ ...s })) : []
+            const turns: Turn[] = now?.turns ? now.turns.map(turn => ({ ...turn })) : []
+            const build = (): Blend | null => {
+                if (!stops.length) return null
+                const sorted = stops.map(s => ({ ...s })).sort((a, b) => a.at - b.at)
+                const twoPlain = sorted.length === 2 && sorted[0].at === 0 && sorted[1].at === 1
+                return cleanBlend({
+                    from: sorted[0].color,
+                    to: sorted[sorted.length - 1].color,
+                    direction,
+                    ...(twoPlain ? {} : { stops: sorted }),
+                    ...(angle !== undefined ? { angle } : {}),
+                    ...(turns.length ? { turns: turns.map(turn => ({ ...turn })) } : {})
+                })
+            }
+            const commit = (again: boolean) => {
+                const next = build()
+                if (!next) return
+                apply(next)
+                if (again) draw()
+            }
+            const pickPreset = (colors: string[]) => {
+                const base = cleanBlend(gradientOf(read())) ?? build()
+                const next = cleanBlend({
+                    from: colors[0],
+                    to: colors[colors.length - 1],
+                    direction: base?.direction ?? direction,
+                    ...(colors.length > 2 ? { stops: colors.map((color, i) => ({ at: i / (colors.length - 1), color })) } : {}),
+                    ...(base?.angle !== undefined ? { angle: base.angle } : {}),
+                    ...(base?.turns?.length ? { turns: base.turns.map(turn => ({ ...turn })) } : {})
+                })
+                if (!next) return
+                apply(next)
+                draw()
+            }
+            const addStop = () => {
+                const cur = build()
+                if (!cur) return
+                const list = stopsOf(cur)
+                if (list.length >= MAX_STOPS) return
+                let best = 0
+                for (let i = 1; i < list.length - 1; i++) {
+                    if (list[i + 1].at - list[i].at > list[best + 1].at - list[best].at) best = i
+                }
+                const at = (list[best].at + list[best + 1].at) / 2
+                // colourAt samples by box position, so a horizontal copy reads the ramp at `at`.
+                const color = colourAt({ from: cur.from, to: cur.to, direction: "right", stops: cur.stops }, at, 0)
+                stops.push({ at, color })
+                commit(true)
+            }
+            const swap = () => {
+                const cur = build()
+                if (!cur) return
+                const next = cleanBlend(reversed(cur))
+                if (!next) return
+                apply(next)
+                draw()
+            }
+            const addTurn = () => {
+                const cur = build()
+                if (!cur || turns.length >= MAX_TURNS) return
+                const prev = cur.turns?.[cur.turns.length - 1]
+                const at = clamp(Math.round(((prev?.at ?? 0) + 1) * 50), 1, 99) / 100
+                turns.push({ at, angle: wrap((prev?.angle ?? angleOf(cur)) + 60) })
+                commit(true)
+            }
+            const cssDir = angle !== undefined ? `${wrap(angle + 90)}deg` : css[direction]
+            const presetBg = (colors: string[]) => direction === "out"
+                ? `radial-gradient(closest-side,${colors.join(",")})`
+                : `linear-gradient(${cssDir},${colors.join(",")})`
+            const presets = h("div", { class: "grid four" }, GRADIENTS.map(colors => h("button", {
+                class: "blend",
+                type: "button",
+                title: colors.join(" → "),
+                "aria-label": `${t("gradient")} ${colors.join(" ")}`,
+                "aria-pressed": String(samePreset(now, colors)),
+                style: `background:${presetBg(colors)}`,
+                onclick: () => pickPreset(colors)
+            })))
+            if (!now) {
+                box.replaceChildren(presets)
+                return
+            }
+            const stopLabel = (i: number) => i === 0 ? t("color1") : i === stops.length - 1 ? t("color2") : `${t("color1")} ${i + 1}`
+            const stopRows = h("div", { class: "stack" }, stops.map((s, i) => h("div", { class: "row" },
+                h("div", { class: "pair" },
+                    colorInput(stopLabel(i), s.color, c => {
+                        s.color = c
+                        commit(false)
+                    }),
+                    h("input", {
+                        class: "num",
+                        type: "number",
+                        min: 0,
+                        max: 100,
+                        step: 1,
+                        value: String(Math.round(s.at * 100)),
+                        "aria-label": `${t("place")} ${i + 1}`,
+                        oninput: (e: Event) => {
+                            const v = parseFloat((e.target as HTMLInputElement).value)
+                            if (!Number.isFinite(v)) return
+                            s.at = clamp(v, 0, 100) / 100
+                            commit(false)
+                        }
+                    }),
+                    h("span", { class: "hint", "aria-hidden": "true" }, "%")
+                ),
+                stops.length > 2 && button("x", `${t("removeColor")} ${i + 1}`, () => {
+                    stops.splice(i, 1)
+                    commit(true)
+                })
+            )))
+            const actions = h("div", { class: "row" },
+                h("div", { class: "pair" },
+                    stops.length < MAX_STOPS && button("plus", t("addColor"), addStop, { text: true }),
+                    button("arrow-left-right", t("swap"), swap)
+                ),
+                off && h("button", {
+                    class: "plain",
+                    type: "button",
+                    onclick: () => {
+                        const cur = build()
+                        if (!cur) return
+                        apply(cur.from)
+                        draw()
+                    }
+                }, off)
+            )
+            const dirButtons = (Object.keys(DIRECTIONS) as Direction[]).map(d => button(
+                icons[d],
+                t("to-" + d),
+                () => {
+                    direction = d
+                    angle = undefined
+                    turns.length = 0
+                    commit(true)
+                },
+                { text: true, "aria-pressed": String(d === direction && (d === "out" || (angle === undefined && !turns.length))) }
+            ))
+            const extras: HTMLElement[] = []
+            if (direction !== "out") {
+                const shownAngle = wrap(Math.round(angleOf(now)))
+                let syncing = false
+                let angleRange: HTMLInputElement | null = null
+                const setAngle = (v: number) => {
+                    angle = v
+                    dirButtons.forEach(b => b.setAttribute("aria-pressed", "false"))
+                    commit(false)
+                }
+                const angleNum = h("input", {
+                    class: "num",
+                    type: "number",
+                    min: 0,
+                    max: 359,
+                    step: 1,
+                    value: String(shownAngle),
+                    "aria-label": t("angle"),
+                    oninput: (e: Event) => {
+                        const raw = parseFloat((e.target as HTMLInputElement).value)
+                        if (!Number.isFinite(raw)) return
+                        const v = wrap(raw)
+                        if (angleRange) {
+                            syncing = true
+                            angleRange.value = String(wrap(Math.round(v)))
+                            angleRange.dispatchEvent(new Event("input"))
+                            syncing = false
+                        }
+                        setAngle(v)
+                    }
+                }) as HTMLInputElement
+                const angleSlider = slider(t("angle"), shownAngle, 0, 359, 1, v => {
+                    if (syncing) return
+                    angleNum.value = String(v)
+                    setAngle(v)
+                }, v => `${v}°`)
+                angleRange = angleSlider instanceof HTMLInputElement ? angleSlider : angleSlider.querySelector("input")
+                extras.push(
+                    h("div", { class: "row angle-row" },
+                        angleSlider,
+                        h("div", { class: "pair" }, angleNum, h("span", { class: "hint", "aria-hidden": "true" }, "°"))
+                    ),
+                    h("div", { class: "row" },
+                        h("span", { class: "hint" }, t("turns")),
+                        turns.length < MAX_TURNS && button("plus", t("addTurn"), addTurn, { text: true })
+                    )
+                )
+                if (turns.length) {
+                    extras.push(h("div", { class: "stack" }, turns.map((turn, i) => h("div", { class: "row" },
+                        h("div", { class: "pair" },
+                            h("input", {
+                                class: "num",
+                                type: "number",
+                                min: 1,
+                                max: 99,
+                                step: 1,
+                                value: String(clamp(Math.round(turn.at * 100), 1, 99)),
+                                "aria-label": `${t("turns")} ${t("place")} ${i + 1}`,
+                                oninput: (e: Event) => {
+                                    const v = parseFloat((e.target as HTMLInputElement).value)
+                                    if (!Number.isFinite(v)) return
+                                    turn.at = clamp(v, 1, 99) / 100
+                                    commit(false)
+                                }
+                            }),
+                            h("span", { class: "hint", "aria-hidden": "true" }, "%"),
+                            h("input", {
+                                class: "num",
+                                type: "number",
+                                min: 0,
+                                max: 359,
+                                step: 1,
+                                value: String(wrap(Math.round(turn.angle))),
+                                "aria-label": `${t("turns")} ${t("angle")} ${i + 1}`,
+                                oninput: (e: Event) => {
+                                    const v = parseFloat((e.target as HTMLInputElement).value)
+                                    if (!Number.isFinite(v)) return
+                                    turn.angle = wrap(v)
+                                    commit(false)
+                                }
+                            }),
+                            h("span", { class: "hint", "aria-hidden": "true" }, "°")
+                        ),
+                        button("x", `${t("removeTurn")} ${i + 1}`, () => {
+                            turns.splice(i, 1)
+                            commit(true)
+                        })
+                    ))))
+                }
+            }
+            box.replaceChildren(presets, stopRows, actions, h("div", { class: "directions" }, dirButtons), ...extras)
         }
         draw()
         return box
@@ -1302,7 +1533,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         const pop = (key: string, name: string, label: string, content: () => Child) => { const b: HTMLButtonElement = button(name, label, () => openPopup(b, key, ...[content()].flat()), { text: true, "aria-expanded": "false" }); return b }
         const fillGradient = () => pop("gradient", "blend", t("gradient"), () => {
             const box = h("div"), picture = o instanceof FabricImage && o.kind === "image"
-            const strength = () => box.replaceChildren(...(o instanceof FabricImage && o.tint ? [slider(t("strength"), Math.round(o.tint.strength * 100), 5, 100, 5, v => editor.setTintStrength(v / 100), v => v + "%")] : []))
+            const strength = () => box.replaceChildren(...(o?.tint ? [slider(t("strength"), Math.round(o.tint.strength * 100), 5, 100, 5, v => editor.setTintStrength(v / 100), v => v + "%")] : []))
             strength()
             return [gradientPart(() => editor.paintOf(o ?? editor.selected[0]), paint => { editor.paintSelected(paint); strength() }, picture ? t("noGradient") : undefined), box]
         })
@@ -1335,15 +1566,15 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
                 }),
                 pop("spacing", "sliders-horizontal", t("spacing"), () => [
                     slider(t("letterSpacing"), o.charSpacing, -100, 800, 10, v => editor.update({ charSpacing: v })), slider(t("lineSpacing"), o.lineHeight, .6, 2.5, .05, v => editor.update({ lineHeight: v })), ...outlinePart(o)]))
-        } else if (o instanceof FabricImage) {
+        } else if (o instanceof FabricImage || o instanceof BrushStroke) {
             const drawn = o.kind !== "image"
-            if (!drawn) parts.push(button("crop", t("crop"), () => tools.startCrop(o), { text: true }), pop("frame", "shapes", t("shape"), () => framePart(o)))
+            if (!drawn && o instanceof FabricImage) parts.push(button("crop", t("crop"), () => tools.startCrop(o), { text: true }), pop("frame", "shapes", t("shape"), () => framePart(o)))
             parts.push(fillGradient(), button("scissors", t("cutOut"), () => { tools.startCutOut(o); toast(t("cutOutHint")) }, { text: true }))
             if (!drawn && o instanceof Photo) parts.push(
                 pop("retouch", "wand-sparkles", t("retouch"), () => retouchPart(o)),
                 pop("mask", "venetian-mask", t("mask"), () => maskPart(o)),
             )
-            if (!drawn) parts.push(pop("adjust", "sliders-horizontal", t("adjust"), () => adjustPart(o)))
+            if (!drawn && o instanceof FabricImage) parts.push(pop("adjust", "sliders-horizontal", t("adjust"), () => adjustPart(o)))
         } else if (!(o instanceof Group) && !many) {
             const open = o.fill === null || o.shapeId === "line" || o.shapeId === "curve"
             if (!open) parts.push(colorInput(t("color"), o.fill, c => editor.update({ fill: c })), button("square", t("noBackground"), () => { editor.update({ fill: "transparent", ...(o.stroke ? {} : { stroke: hexOf(o.fill), strokeWidth: 8 }) }); drawBar() }))
@@ -1586,8 +1817,14 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
 
     function positionPart(many: boolean) {
         const act = (name: string, label: string, run: (e: MouseEvent) => void) => button(name, label, run)
+        // The exact place in the pile, for one item
+        const input = h("input", { type: "number", min: 1, "aria-label": t("level"), onchange: () => { editor.order(Number(input.value) || 1); place() } })
+        const total = h("span")
+        const place = () => { input.max = String(editor.objects.length); input.value = String(editor.objects.indexOf(editor.active!) + 1); total.textContent = "/ " + editor.objects.length }
+        const level = !many && editor.objects.length > 1 && h("div", { class: "row" }, t("level"), h("span", { class: "pair" }, input, total))
+        place()
         return [
-            h("h2", {}, t("arrange")), h("div", { class: "row" }, [["bring-to-front", "forward", "front"], ["chevron-up", "up", "up"], ["chevron-down", "down", "down"], ["send-to-back", "backward", "back"]].map(([n, l, w]) => act(n, t(l), () => editor.order(w)))),
+            h("h2", {}, t("arrange")), h("div", { class: "row" }, [["bring-to-front", "forward", "front"], ["chevron-up", "up", "up"], ["chevron-down", "down", "down"], ["send-to-back", "backward", "back"]].map(([n, l, w]) => act(n, t(l), () => { editor.order(w); place() }))), level,
             h("h2", {}, t("alignTo")), h("div", { class: "row tight" }, [["align-start-vertical", "left"], ["align-center-vertical", "center"], ["align-end-vertical", "right"], ["align-start-horizontal", "top"], ["align-center-horizontal", "middle"], ["align-end-horizontal", "bottom"]].map(([n, m]) => act(n, t(m), () => editor.align(m)))),
             editor.selected.length > 2 && h("div", { class: "row", style: "justify-content:flex-start" }, act("align-horizontal-distribute-center", t("spaceX"), () => editor.distribute("x")), act("align-vertical-distribute-center", t("spaceY"), () => editor.distribute("y"))),
             h("h2", {}, t("rotate")), h("div", { class: "row", style: "justify-content:flex-start" }, act("rotate-cw", t("rotate"), () => editor.rotateBy(90)), act("flip-horizontal-2", t("flipX"), () => editor.flip("x")), act("flip-vertical-2", t("flipY"), () => editor.flip("y")))
@@ -1688,16 +1925,33 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         }
         const mod = e.ctrlKey || e.metaKey, key = e.key.toLowerCase()
         if (mod && key === "s") { e.preventDefault(); return void saveProject() }
+        // Ctrl + 1 to 9: the menus from top to bottom, also while writing. The same one again puts it away.
+        const digit = mod && !e.altKey && !e.shiftKey ? /^(?:Digit|Numpad)([1-9])$/.exec(e.code)?.[1] : undefined, numbers = e.code.startsWith("Digit") || e.key === digit
+        if (digit && numbers && PANELS[Number(digit) - 1]) {
+            e.preventDefault()
+            if (e.repeat) return
+            const id = PANELS[Number(digit) - 1][0]
+            closePopup()
+            return showPanel(state.panel === id ? null : id)
+        }
+        // Holding the keys down pastes once, not without end.
+        if (mod && e.repeat && (key === "v" || key === "d") && !typing(e)) return e.preventDefault()
         if (typing(e)) return
         // An open menu has the keyboard: Delete must not hit the item behind it. Undo still works, to try things out in the menu.
         if (popup && !(mod && (key === "z" || key === "y"))) return
         if (mod && key === "z" && tools.crop) { e.preventDefault(); return tools.cancelCrop() }
+        if (mod && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+            e.preventDefault()
+            const up = e.key === "ArrowUp"
+            return editor.active && !tools.crop ? editor.order(e.shiftKey ? up ? "front" : "back" : up ? "up" : "down") : undefined
+        }
         if (mod) {
             const run: (() => unknown) | undefined = ({ z: () => editor.step(e.shiftKey ? 1 : -1), y: () => editor.step(1), c: () => editor.copy(), x: async () => { await editor.copy(); editor.remove() }, d: () => editor.duplicate(),
                 a: () => editor.select(editor.objects.filter(o => o.selectable)), g: () => e.shiftKey ? editor.ungroup() : editor.group(), 0: () => editor.fit(), "+": () => editor.zoomTo(editor.zoom * 1.25), "=": () => editor.zoomTo(editor.zoom * 1.25), "-": () => editor.zoomTo(editor.zoom / 1.25) } as Record<string, () => unknown>)[key]
             if (run) { e.preventDefault(); if (tools.crop && "axydg".includes(key)) tools.cancelCrop(); if (key === "c" || key === "x") lastCopy = "object"; run() }
             return
         }
+        if (key === "s" && !e.altKey) return showPanel(state.panel === "shapes" ? null : "shapes")
         if (e.key === " " && !(e.target as Element).matches?.("button")) { e.preventDefault(); if (!e.repeat) tools.panning = true; return }
         if (e.key === "Enter" && (e.target as Element).matches?.("button, summary")) return
         if (e.key === "Enter" && tools.crop) return tools.applyCrop()
@@ -1708,7 +1962,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         const step = (e.shiftKey ? 10 : 1) * Math.max(1, Math.round(editor.page.width / 1000))
         const arrows = ({ ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] } as Record<string, [number, number]>)[e.key]
         if (arrows && editor.active) { e.preventDefault(); return editor.nudge(...arrows) }
-        const tool = ({ v: "select", p: "draw", e: "erase", b: "fill", g: "gradient", i: "pick", t: "text", l: "lasso", z: "zoom" } as Record<string, ToolName>)[key]
+        const tool = ({ v: "select", p: "draw", e: "erase", b: "fill", g: "gradient", i: "pick", t: "text", l: "lasso", z: "zoom", q: "select", d: "draw", c: "pick", a: "lasso", h: "pan" } as Record<string, ToolName>)[key]
         if (tool && !e.altKey) { tools.use(tool); if (["draw", "erase", "fill", "gradient", "pick"].includes(tool) && state.panel !== "draw") { state.panel = "draw"; drawRail(); drawPanel() } }
     })
     addEventListener("keyup", e => { if (e.key === " ") tools.panning = false })
@@ -1716,6 +1970,8 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
 
     let lastCopy: string | null = null
     addEventListener("paste", async e => {
+        // Linux pastes with the middle button too. On the page that button moves the view.
+        if (performance.now() - (tools.middleAt ?? -1000) < 400) return e.preventDefault()
         if (typing(e)) return
         if (tools.crop) tools.cancelCrop()
         const files = [...e.clipboardData!.files].filter(f => f.type.startsWith("image/"))

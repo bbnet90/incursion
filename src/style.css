@@ -119,6 +119,8 @@ main { flex: 1; display: flex; min-height: 0; }
 .made .icon { position: absolute; top: 4px; right: 4px; min-width: 28px; width: 28px; height: 28px; padding: 0; background: var(--paper); box-shadow: 0 0 0 1px var(--line); }
 .made .icon svg { width: 15px; height: 15px; }
 @media (hover: hover) { .made .icon { opacity: 0; } .made:hover .icon, .made .icon:focus-visible { opacity: 1; } }
+.stack .num, .angle-row .num { width: 62px; }
+.angle-row > label { flex: 1; min-width: 0; }
 .stack { display: flex; flex-direction: column; gap: 8px; }
 textarea { font: inherit; color: inherit; width: 100%; resize: vertical; min-height: 84px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); user-select: text; }
 .spin { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--accent); animation: spin 1s linear infinite; }

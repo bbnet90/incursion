@@ -6,8 +6,8 @@ A simple design and drawing app for Linux: posters, posts, stories, slides, logo
 
 ## What it can do
 
-- **Design:** 30 ready designs, several pages, 22 shapes, 11 fonts and your own, curved text, colour gradients, blend modes, saved colours, layers, groups, rulers and alignment lines
-- **Draw:** 14 brushes, eraser, paint bucket, gradient tool, colour picker, free select, polygon
+- **Design:** 30 ready designs, several pages, 22 shapes, 11 fonts and your own, curved text, gradients with many colours, any angle and turns, blend modes, saved colours, layers, groups, rulers and alignment lines
+- **Draw:** 14 brushes, eraser, paint bucket, gradient tool, colour picker, free select, polygon; everything except texts and photos stays sharp at every zoom
 - **Photos:** crop, cut out by hand, put inside a shape, clone stamp, spot healing, layer mask, brightness, contrast, tone curve, blur, ready looks. See-through PNGs stay see-through
 - **Save:** PNG, JPG, WebP, SVG, PDF and PowerPoint (texts stay editable), all pages at once, plus a project file you can edit again later
 - **My designs:** every design is kept by itself and comes back after a restart
@@ -93,6 +93,7 @@ The code is TypeScript. `npm run build` checks the types and puts everything int
 | `src/templates.ts` | page sizes and ready designs |
 | `src/pictures.ts` | photos, and turning drawings into picture files in the background |
 | `src/store.ts`, `gradient.ts` | My designs, colour blends |
+| `src/vector.ts`, `brushes.ts`, `trace.ts` | Sharp at every zoom: working copies, brush strokes, eraser, filled areas |
 | `src/simple.ts` | reads the simple design files and explains mistakes in them |
 | `src/ai.ts` | instructions for the AI model, checking its answer |
 | `src/i18n.ts` | English and Turkish words |

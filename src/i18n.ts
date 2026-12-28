@@ -60,7 +60,7 @@ const en: Dict = {
     more: "More", temperature: "Temperature", hue: "Hue", shadows: "Shadows", highlights: "Highlights",
     blacks: "Black point", whites: "White point", midtones: "Midtones", sharpness: "Sharpness",
     toneCurve: "Tone curve", curvePoint: "Curve point {0}", reset: "Reset",
-    flipX: "Flip left to right", flipY: "Flip upside down", rotate: "Rotate 90°", position: "Position", forward: "To front", backward: "To back",
+    flipX: "Flip left to right", flipY: "Flip upside down", rotate: "Rotate 90°", position: "Position", level: "Layer number (1 is at the back)", addColor: "Add colour", removeColor: "Remove colour", place: "Place", angle: "Angle", turns: "Turns", addTurn: "Add turn", removeTurn: "Remove turn", forward: "To front", backward: "To back",
     up: "One step up", down: "One step down", duplicate: "Duplicate", remove: "Delete", group: "Group", ungroup: "Ungroup",
     left: "Left", center: "Centre", right: "Right", top: "Top", middle: "Middle", bottom: "Bottom", spaceX: "Equal gaps across", spaceY: "Equal gaps down",
     arrange: "Order", alignTo: "Align", done: "Done", cancel: "Cancel",
@@ -82,9 +82,9 @@ const en: Dict = {
     star4: "Star, 4 points", star5: "Star, 5 points", star6: "Star, 6 points", "callout-rect": "Speech box", "callout-oval": "Speech bubble", "callout-cloud": "Thought cloud",
     heart: "Heart", lightning: "Lightning",
     // shortcuts
-    keys: [["V", "Select"], ["P", "Pencil"], ["E", "Eraser"], ["B", "Fill"], ["G", "Gradient"], ["I", "Pick colour"], ["T", "Text"], ["L", "Free select"], ["Z", "Magnifier"],
+    keys: [["Q or V", "Select"], ["D or P", "Pencil"], ["E", "Eraser"], ["B", "Fill"], ["G", "Gradient"], ["C or I", "Pick colour"], ["T", "Text"], ["A or L", "Free select"], ["Z", "Magnifier"],
         ["Space + drag", "Move the view"], ["Ctrl + wheel", "Zoom"], ["Ctrl + 0", "Fit page"], ["Ctrl + Z / Y", "Undo / redo"], ["Ctrl + C / V / D", "Copy / paste / duplicate"],
-        ["Ctrl + G", "Group"], ["Ctrl + S", "Save project"], ["PageUp / PageDown", "Previous / next page"], ["Delete", "Delete"], ["Arrows", "Move a little (Shift: more)"], ["Shift while drawing", "Square or circle"], ["Alt while moving", "No snapping"], ["Esc", "Cancel"]]
+        ["Ctrl + 1 … 9", "Open or close a menu"], ["S", "Shapes"], ["Ctrl + ↑ / ↓", "One layer up / down (Shift: to front / back)"], ["Alt + click", "Choose what is behind"], ["Middle button", "Move the view"], ["Ctrl + G", "Group"], ["Ctrl + S", "Save project"], ["PageUp / PageDown", "Previous / next page"], ["Delete", "Delete"], ["Arrows", "Move a little (Shift: more)"], ["Shift while drawing", "Square or circle"], ["Alt while moving", "No snapping"], ["Esc", "Cancel"]]
 }
 
 const tr: Dict = {
@@ -139,7 +139,7 @@ const tr: Dict = {
     more: "Daha fazla", temperature: "Sıcaklık", hue: "Ton", shadows: "Gölgeler", highlights: "Parlak alanlar",
     blacks: "Siyah noktası", whites: "Beyaz noktası", midtones: "Orta tonlar", sharpness: "Keskinlik",
     toneCurve: "Ton eğrisi", curvePoint: "Eğri noktası {0}", reset: "Sıfırla",
-    flipX: "Sağa sola çevir", flipY: "Baş aşağı çevir", rotate: "90° döndür", position: "Konum", forward: "En öne", backward: "En arkaya",
+    flipX: "Sağa sola çevir", flipY: "Baş aşağı çevir", rotate: "90° döndür", position: "Konum", level: "Katman no. (1 en arkada)", addColor: "Renk ekle", removeColor: "Rengi sil", place: "Yer", angle: "Açı", turns: "Dönüşler", addTurn: "Dönüş ekle", removeTurn: "Dönüşü sil", forward: "En öne", backward: "En arkaya",
     up: "Bir adım öne", down: "Bir adım arkaya", duplicate: "Çoğalt", remove: "Sil", group: "Grupla", ungroup: "Grubu çöz",
     left: "Sol", center: "Yatay orta", right: "Sağ", top: "Üst", middle: "Dikey orta", bottom: "Alt", spaceX: "Yatayda eşit aralık", spaceY: "Dikeyde eşit aralık",
     arrange: "Sıra", alignTo: "Hizala", done: "Tamam", cancel: "Vazgeç", square: "Kare",
@@ -162,9 +162,9 @@ const tr: Dict = {
     Birthday: "Doğum günü", "We are hiring": "İş ilanı", "Three tips": "Üç öneri", "New product": "Yeni ürün", "Story: question": "Hikâye: soru", "Story: discount": "Hikâye: indirim", "Story: invitation": "Hikâye: davetiye",
     "Concert poster": "Konser afişi", "Course poster": "Kurs afişi", "Lost pet": "Kayıp ilanı", "Slide: list": "Slayt: liste", "Slide: big number": "Slayt: büyük sayı", "Slide: compare": "Slayt: karşılaştırma",
     "Hexagon logo": "Altıgen logo", "Coffee logo": "Kahve logosu", "Letter logo": "Harf logosu", "Dark card": "Koyu kartvizit", "Thank you card": "Teşekkür kartı",
-    keys: [["V", "Seç"], ["P", "Kalem"], ["E", "Silgi"], ["B", "Boya kovası"], ["G", "Gradyan"], ["I", "Renk al"], ["T", "Yazı"], ["L", "Serbest seç"], ["Z", "Büyüteç"],
+    keys: [["Q ya da V", "Seç"], ["D ya da P", "Kalem"], ["E", "Silgi"], ["B", "Boya kovası"], ["G", "Gradyan"], ["C ya da I", "Renk al"], ["T", "Yazı"], ["A ya da L", "Serbest seç"], ["Z", "Büyüteç"],
         ["Boşluk + sürükle", "Görünümü kaydır"], ["Ctrl + tekerlek", "Yakınlaştır"], ["Ctrl + 0", "Sayfayı sığdır"], ["Ctrl + Z / Y", "Geri al / yinele"], ["Ctrl + C / V / D", "Kopyala / yapıştır / çoğalt"],
-        ["Ctrl + G", "Grupla"], ["Ctrl + S", "Projeyi kaydet"], ["PageUp / PageDown", "Önceki / sonraki sayfa"], ["Delete", "Sil"], ["Oklar", "Biraz kaydır (Shift: daha çok)"], ["Çizerken Shift", "Kare ya da daire"], ["Taşırken Alt", "Hizalama kapalı"], ["Esc", "Vazgeç"]]
+        ["Ctrl + 1 … 9", "Menü aç ya da kapat"], ["S", "Şekiller"], ["Ctrl + ↑ / ↓", "Bir katman öne / arkaya (Shift: en öne / en arkaya)"], ["Alt + tıklama", "Arkadakini seç"], ["Orta tuş", "Görünümü kaydır"], ["Ctrl + G", "Grupla"], ["Ctrl + S", "Projeyi kaydet"], ["PageUp / PageDown", "Önceki / sonraki sayfa"], ["Delete", "Sil"], ["Oklar", "Biraz kaydır (Shift: daha çok)"], ["Çizerken Shift", "Kare ya da daire"], ["Taşırken Alt", "Hizalama kapalı"], ["Esc", "Vazgeç"]]
 }
 
 export const words: Record<Lang, Dict> = { en, tr }

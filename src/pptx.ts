@@ -24,10 +24,11 @@ const FABRIC_LINE = 1.13 // Fabric's height of a line with line height 1
 const escape = (text: string): string => text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!)
 const colour = (hex: string, alpha = 1): string => `<a:srgbClr val="${hex.replace("#", "").toUpperCase()}">${alpha < 1 ? `<a:alpha val="${Math.round(alpha * 100000)}"/>` : ""}</a:srgbClr>`
 
-function gradient({ from, to, direction }: Blend, alpha = 1): string {
-    const stops = `<a:gsLst><a:gs pos="0">${colour(from, alpha)}</a:gs><a:gs pos="100000">${colour(to, alpha)}</a:gs></a:gsLst>`
+function gradient(blend: Blend, alpha = 1): string {
+    const { from, to, direction, angle } = blend, list = blend.stops ?? [{ at: 0, color: from }, { at: 1, color: to }]
+    const stops = `<a:gsLst>${list.map(({ at, color }) => `<a:gs pos="${Math.round(at * 100000)}">${colour(color, alpha)}</a:gs>`).join("")}</a:gsLst>`
     if (direction === "out") return `<a:gradFill rotWithShape="1">${stops}<a:path path="circle"><a:fillToRect l="50000" t="50000" r="50000" b="50000"/></a:path></a:gradFill>`
-    return `<a:gradFill rotWithShape="1">${stops}<a:lin ang="${{ down: 90, right: 0, "down-right": 45, "up-right": 315 }[direction] * 60000}" scaled="1"/></a:gradFill>`
+    return `<a:gradFill rotWithShape="1">${stops}<a:lin ang="${Math.round((angle ?? { down: 90, right: 0, "down-right": 45, "up-right": 315 }[direction]) * 60000) % 21600000}" scaled="${angle === undefined ? 1 : 0}"/></a:gradFill>`
 }
 
 const rels = (list: [string, string, string][]): string => `${HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${list.map(([id, type, target]) => `<Relationship Id="${id}" Type="${type}" Target="${target}"/>`).join("")}</Relationships>`

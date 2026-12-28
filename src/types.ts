@@ -2,9 +2,19 @@
 import type { FabricObject } from "fabric"
 
 export type Direction = "down" | "right" | "down-right" | "up-right" | "out"
-export interface Blend { from: string; to: string; direction: Direction }
+export interface Stop { at: number; color: string }
+export interface Turn { at: number; angle: number }
+/** Colours that flow into each other. Older files have only the first three parts. */
+export interface Blend {
+    from: string; to: string; direction: Direction
+    stops?: Stop[] // more than two colours, or other places; from and to are the first and the last
+    angle?: number // degrees, 0 to the right, 90 down; instead of the direction
+    turns?: Turn[] // from here on (0 to 1 of the way) it goes on at another angle
+}
 /** A gradient laid over a picture, from 0 (not seen) to 1 (hides the picture, keeps its outline). */
 export interface Tint extends Blend { strength: number }
+/** A part taken away (or the only part kept): a line in the page of that time, with the way from there to the object. */
+export interface Cut { d: string; at: [number, number, number, number, number, number]; width: number; keep?: boolean }
 export type Background = string | Blend | null
 
 export interface PageGuides { x: number[]; y: number[] }
@@ -65,5 +75,7 @@ declare module "fabric" {
         temperature?: number
         sharpness?: number
         tint?: Tint
+        /** What the eraser and the scissors took away */
+        cuts?: Cut[]
     }
 }
