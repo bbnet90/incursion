@@ -1,25 +1,28 @@
 # Incursion
 
-The file, folder and package names still say `tasarim-atolyesi`, the first name of the app: changing them would cut the app off from saved designs.
+A simple design and drawing app for Linux: posters, posts, stories, slides, logos and cards by drag and drop. It works offline, needs no account, and nothing you make leaves your computer unless you use the optional AI menu.
 
-A simple drag and drop design and drawing app for Linux. It works offline: nothing you make leaves your computer, unless you use the optional AI menu.
+![Incursion with a birthday design open](docs/images/incursion.png)
 
-- **Design:** 30 ready designs, several pages, text (strikethrough, bullet lists, curved text, your own fonts), photos, 22 shapes, colour blends, blend modes, saved colours, layers, groups, alignment lines, rulers and guide lines
-- **My designs:** every design is kept by itself, with a small picture
-- **Phone and tablet:** two fingers zoom and move the view, with any tool
-- **Draw:** pencil, 6 brushes, eraser, paint bucket, colour picker, free select, magnifier, polygon
-- **Photos:** see-through PNGs stay see-through; crop, put inside a shape, cut out by hand, clone stamp, spot healing, layer mask, flip, brightness, contrast, blur, detailed colours with a tone curve, ready looks, round corners
-- **Save:** PNG, JPG, WebP, SVG, PDF and PowerPoint (PPTX, texts stay editable), or a ZIP of all pages, plus a project file you can edit again later
+## What it can do
+
+- **Design:** 30 ready designs, several pages, 22 shapes, 11 fonts and your own, curved text, colour gradients, blend modes, saved colours, layers, groups, rulers and alignment lines
+- **Draw:** 14 brushes, eraser, paint bucket, gradient tool, colour picker, free select, polygon
+- **Photos:** crop, cut out by hand, put inside a shape, clone stamp, spot healing, layer mask, brightness, contrast, tone curve, blur, ready looks. See-through PNGs stay see-through
+- **Save:** PNG, JPG, WebP, SVG, PDF and PowerPoint (texts stay editable), all pages at once, plus a project file you can edit again later
+- **My designs:** every design is kept by itself and comes back after a restart
 - **AI (optional):** describe a small design and get it as editable text and shapes
-- English and Turkish, light and dark
+- English and Turkish, light and dark, keyboard shortcuts, two-finger zoom on touch screens
 
 Every object can be grabbed and moved at any time. If you prefer to work layer by layer, turn on **Layer mode** in the Layers panel.
 
-## Install
+## Install on Linux
 
-Fedora with GNOME already has what the window needs (`python3-gobject`, `webkitgtk6.0`, `libadwaita`). To build it you also need Node.js 22.18 or newer.
+You need Node.js 22.18 or newer. Fedora with GNOME already has what the window needs (`python3-gobject`, `webkitgtk6.0`, `libadwaita`); other systems have not been tried.
 
 ```sh
+git clone https://github.com/bbnet90/incursion.git
+cd incursion
 npm install
 npm run build
 ./linux/install.sh
@@ -28,6 +31,8 @@ npm run build
 Then open **Incursion** from the app menu. No password is needed: it is installed for your user only.
 
 You can also open `dist/tasarim-atolyesi.html` in a browser. The browser and the app keep separate autosaves.
+
+The file and package names still say `tasarim-atolyesi`, the first name of the app: changing them would cut the app off from saved designs.
 
 ## AI menu
 
@@ -70,4 +75,6 @@ The code is TypeScript. `npm run build` checks the types and puts everything int
 | `src/heal.ts`, `tone.ts` | spot healing, detailed colours |
 | `src/pdf.ts`, `pptx.ts`, `zip.ts` | PDF, PowerPoint and ZIP files |
 
-Uses [Fabric.js](https://fabricjs.com) (MIT), [Lucide](https://lucide.dev) icons (ISC) and fonts under the SIL Open Font License.
+## License
+
+[MIT](LICENSE). The app also contains [Fabric.js](https://fabricjs.com) (MIT), [Lucide](https://lucide.dev) icons (ISC) and fonts from [Fontsource](https://fontsource.org) under the SIL Open Font License.
