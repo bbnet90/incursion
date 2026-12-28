@@ -1,5 +1,5 @@
 // Turning drawings into picture files without stopping the page, and the photo object of the page.
-import { FabricImage, classRegistry, getFilterBackend, util } from "fabric"
+import { Canvas2dFilterBackend, FabricImage, WebGLFilterBackend, classRegistry, getFilterBackend, setFilterBackend, util } from "fabric"
 import { paintTint } from "./gradient.ts"
 import type { Abortable, ImageSource, SerializedImageProps, TOptions, filters } from "fabric"
 
@@ -212,6 +212,30 @@ export class Photo extends FabricImage {
         this._filterScalingY = 1
         this._lastScaleX = 1
         this._lastScaleY = 1
+    }
+
+    // Fabric works on a sheet of 4096 x 4096 and silently cuts off what does not fit: make the sheet larger for this photo.
+    override applyFilters(list?: Parameters<FabricImage["applyFilters"]>[0]): void {
+        const backend = getFilterBackend(), orig = this._originalElement
+        const w = orig ? ("naturalWidth" in orig && orig.naturalWidth) || orig.width : 0, h = orig ? ("naturalHeight" in orig && orig.naturalHeight) || orig.height : 0
+        if (!(backend instanceof WebGLFilterBackend) || !backend.gl || Math.max(w, h) <= backend.tileSize) return super.applyFilters(list)
+        const { gl } = backend, sheet = backend.canvas, usual = backend.tileSize
+        try {
+            const possible = Math.max(w, h) <= gl.getParameter(gl.MAX_TEXTURE_SIZE)
+            if (possible) { sheet.width = Math.max(usual, w); sheet.height = Math.max(usual, h) }
+            // Slower, but any size
+            if (!possible || gl.isContextLost() || gl.drawingBufferWidth < w || gl.drawingBufferHeight < h) setFilterBackend(new Canvas2dFilterBackend())
+            super.applyFilters(list)
+        } finally {
+            setFilterBackend(backend)
+            this.freeTextures() // hundreds of megabytes for one photo
+            sheet.width = sheet.height = usual
+        }
+    }
+
+    // The graphics card keeps a copy of every filtered photo until it is told not to. It is made again when needed.
+    freeTextures(): void {
+        for (const end of ["", "_filtered", "_preview"]) this.removeTexture(this.cacheKey + end)
     }
 
     // Runs active filters on a small copy (longest side <= 1000 px) while dragging sliders.

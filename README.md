@@ -50,7 +50,7 @@ It needs your own [OpenRouter](https://openrouter.ai/keys) key, and the app asks
 
 `npx tauri android build --apk --target aarch64 --target armv7` makes the APK in `src-tauri/gen/android/app/build/outputs/apk/`. It needs Rust, Java 21 and the Android SDK (`JAVA_HOME`, `ANDROID_HOME`, `NDK_HOME`). The signing key is outside the project, in `~/.local/share/tasarim-atolyesi-key/`; `src-tauri/gen/android/keystore.properties` points to it and is never committed. Without the same key a new version cannot be installed over the old one. Raise `version` in `src-tauri/tauri.conf.json` for every new APK.
 
-The code is TypeScript. `npm run build` checks the types and puts everything into one HTML file; `npm run check` only checks the types. `npm test` needs that file and the test browser (`npx playwright install firefox`).
+The code is TypeScript. `npm run build` checks the types and puts everything into one HTML file; `npm run check` only checks the types. `npm run test:window` tries out the real Linux window on a hidden screen: closing, crashing, a full disk, saving. `npm test` needs that file and the test browser (`npx playwright install firefox`).
 
 | File | What it does |
 |---|---|

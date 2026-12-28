@@ -29,6 +29,12 @@ async function run<T>(mode: IDBTransactionMode, action: (store: IDBObjectStore) 
 let queue: Promise<unknown> = Promise.resolve()
 const inTurn = <T>(action: () => Promise<T>): Promise<T> => (queue = queue.catch(() => {}).then(action)) as Promise<T>
 
+// Opening a design does not write it again, only which one is open.
+export const setCurrent = (id: string): Promise<IDBValidKey> => inTurn(() => run("readwrite", store => store.put(id, "current")))
+
+// Resolves when everything asked for so far is on the disk, fails when the last one is not.
+export const allSaved = (): Promise<unknown> => queue
+
 // The design may still be waiting for a picture: it keeps its place in the queue meanwhile.
 // card: { id, title, width, height, time, picture }
 export const saveDesign = (card: Card | Promise<Card>, project: Promise<Project>): Promise<IDBValidKey> => inTurn(async () => { const [meta, ready] = await Promise.all([card, project]); return run("readwrite", store => {

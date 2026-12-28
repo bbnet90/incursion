@@ -1,3 +1,4 @@
+import { cache } from "fabric"
 import { deleteFont, listFonts, saveFont } from "./store.ts"
 
 // Family name -> has a real bold file. build.mjs embeds these as base64.
@@ -89,6 +90,7 @@ async function registerFont(name: string, data: ArrayBuffer): Promise<FontFace> 
     const face = new FontFace(name, data)
     await face.load()
     document.fonts.add(face)
+    cache.clearFontCache(name) // letters measured before the font was there
     return face
 }
 
@@ -133,6 +135,7 @@ export async function removeOwnFont(name: string): Promise<void> {
     if (entry) {
         document.fonts.delete(entry.face)
         loaded.delete(name)
+        cache.clearFontCache(name)
     }
     await deleteFont(name).catch(() => {})
 }

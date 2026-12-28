@@ -151,6 +151,16 @@ export class Tools {
         c.on("mouse:dblclick", () => { if (this.name === "polygon") this.finish() })
         c.on("mouse:out", () => { if (!this.points) this.#clear() })
         c.on("after:render", () => { if (this.crop) this.#drawCrop() })
+        // Undo, redo and another page put other objects there: nothing half done may hold on to the old ones.
+        editor.addEventListener("leaving", () => {
+            if (this.crop) this.cancelCrop()
+            this.#cancelRetouchStroke()
+            this.pan = this.tap = null
+            this.#clearStroke()
+            this.#clear()
+            if (this.cutTarget) this.use("select")
+        })
+        editor.addEventListener("pages", () => { if (RETOUCH_TOOLS.has(this.name) && !this.retouchTarget) this.use("select") })
         editor.addEventListener("view", () => { if (this.name === "polygon" && this.points) this.#polygon({ ...this.points.at(-1)! }) })
         this.#pinching()
     }
@@ -240,6 +250,7 @@ export class Tools {
         this.#clearStroke()
         this.cutTarget = null
         if (!RETOUCH_TOOLS.has(name)) {
+            this.patchCanvas = this.softBrush = undefined // can be large
             this.retouchUid = null
             this.clonePicking = false
         } else if (name !== "clone") {
@@ -971,7 +982,8 @@ export class Tools {
         }
         let shot: HTMLCanvasElement
         try {
-            shot = target.toCanvasElement({ multiplier: scale, enableRetinaScaling: false })
+            // The shadow stays a shadow. In the picture it would also move everything: Fabric makes room for it on all sides.
+            shot = target.toCanvasElement({ multiplier: scale, enableRetinaScaling: false, withoutShadow: true })
         } finally {
             target.opacity = opacity
             if (maskEl && target instanceof Photo) {
@@ -1021,7 +1033,7 @@ export class Tools {
         const image = await this.editor.imageFromCanvas(cut, {
             left: box.left + bounds.x / scale, top: box.top + bounds.y / scale,
             scaleX: 1 / scale, scaleY: 1 / scale, strokeWidth: 0, opacity,
-            globalCompositeOperation: target.globalCompositeOperation,
+            globalCompositeOperation: target.globalCompositeOperation, shadow: target.shadow,
             maskId: nextMaskId,
             kind: target.kind === "stroke" || target.kind === "fill" ? target.kind : "image"
         })
@@ -1129,7 +1141,8 @@ export class Tools {
         const pixel = el.getContext("2d")!.getImageData(Math.floor(p.x), Math.floor(p.y), 1, 1).data
         this.options[second ? "color2" : "color1"] = pixel[3] ? hex(pixel) : "#ffffff"
         this.editor.emit("options")
-        if (!second) this.use(this.before)
+        // Retouching ended when the colour picker was chosen
+        if (!second) this.use(RETOUCH_TOOLS.has(this.before) ? "select" : this.before)
     }
 
     // ---- crop ----
@@ -1139,6 +1152,7 @@ export class Tools {
         this.use("select")
         const el = target.getElement() as HTMLImageElement, before = target.toObject()
         this.crop = { target, before: { cropX: before.cropX, cropY: before.cropY, width: before.width, height: before.height, left: target.left, top: target.top, angle: target.angle, clipPath: target.clipPath }, origin: target.getCenterPoint() } as CropState
+        this.editor.cropping = this.crop
         // Work upright and show the whole photo while cropping.
         const w = el.naturalWidth || el.width, h = el.naturalHeight || el.height
         const sx = target.scaleX, sy = target.scaleY
@@ -1236,12 +1250,12 @@ export class Tools {
     }
 
     #endCrop(target: FabricImage): void {
-        this.crop = null
+        this.crop = this.editor.cropping = null
         this.#clear()
         target.dirty = true
         target.setCoords()
         this.editor.setInteractive(true)
-        this.canvas.setActiveObject(target)
+        if (this.editor.objects.includes(target)) this.canvas.setActiveObject(target)
         this.canvas.requestRenderAll()
         this.editor.emit("crop", { on: false })
     }
@@ -1317,7 +1331,8 @@ export class Tools {
 
     #brushRadius(target: Photo): number {
         const s = Math.max(0.01, Math.sqrt(Math.abs(target.scaleX * target.scaleY)))
-        return Math.max(1, this.options.size / 2 / s)
+        // Wider than 4096 pixels it covers the whole photo anyway, and the brush picture would need gigabytes.
+        return Math.min(2048, Math.max(1, this.options.size / 2 / s))
     }
 
     #brushAlpha(radius: number, softness: number): HTMLCanvasElement {

@@ -71,7 +71,9 @@ const en: Dict = {
     // messages
     saved: "Saved: {0}", preparing: "Preparing the picture…", copied: "Copied. You can paste it in another app.", copyFailed: "Copying is not possible here. Use Download.",
     openFailed: "This file is not a design made with this app.", photoFailed: "{0} could not be opened as a photo.", exportFailed: "The picture could not be made. Try a smaller size.",
-    restored: "Your last design is back.", eraseNothing: "There is no drawing here to erase. To erase photos or text, turn on the option in the Draw panel.",
+    restored: "Your last design is back.", recovered: "The app stopped and was started again. Your last saved design is back.", recoveredFresh: "The app stopped twice, so it started with an empty page. Your design is in My designs.",
+    openWouldLose: "The design on the page could not be saved. Use Save project first. Opening again replaces it.", fontInUse: "This font is used in {0} of your designs. They will show another font.",
+    savingNow: "Saving…", notSavedTitle: "Your last changes are not saved", notSavedBody: "This computer could not write them. The disk may be full. Stay here and use Save project to keep a copy somewhere else.", stay: "Stay here", closeAnyway: "Close anyway", eraseNothing: "There is no drawing here to erase. To erase photos or text, turn on the option in the Draw panel.",
     storageFailed: "Autosave is not working here. Use Save project to keep your design.",
     // object names
     image: "Photo", stroke: "Drawing", shape: "Shape", polygon: "Polygon",
@@ -145,7 +147,9 @@ const tr: Dict = {
     pngHint: "Çoğu iş için en iyisi", jpgHint: "Küçük dosya, saydamlık yok", webpHint: "Web için küçük dosya", svgHint: "Baskı ve başka tasarım programları için", pdfHint: "Baskı ve göndermek için", pptxHint: "PowerPoint sunumu", pptxText: "Yazılar düzenlenebilsin", pptxNote: "Yazı tipi o bilgisayarda yoksa PowerPoint benzerini gösterir. İşareti kaldırırsan birebir aynı görünür ama yazılar resmin parçası olur.",
     saved: "Kaydedildi: {0}", preparing: "Resim hazırlanıyor…", copied: "Kopyalandı. Başka bir programa yapıştırabilirsin.", copyFailed: "Burada kopyalanamıyor. İndir düğmesini kullan.",
     openFailed: "Bu dosya bu uygulamayla yapılmış bir tasarım değil.", photoFailed: "{0} fotoğraf olarak açılamadı.", exportFailed: "Resim oluşturulamadı. Daha küçük bir boyut dene.",
-    restored: "Son tasarımın geri geldi.", eraseNothing: "Burada silinecek çizim yok. Fotoğraf ya da yazı silmek için Çizim panelindeki seçeneği aç.",
+    restored: "Son tasarımın geri geldi.", recovered: "Uygulama durdu ve yeniden başladı. Son kaydedilen tasarımın geri geldi.", recoveredFresh: "Uygulama iki kez durdu, bu yüzden boş sayfayla açıldı. Tasarımın Tasarımlarım bölümünde.",
+    openWouldLose: "Sayfadaki tasarım kaydedilemedi. Önce Projeyi kaydet ile sakla. Yeniden açarsan yerine yenisi gelir.", fontInUse: "Bu yazı tipi {0} tasarımında kullanılıyor. Silersen onlarda başka bir yazı tipi görünür.",
+    savingNow: "Kaydediliyor…", notSavedTitle: "Son değişikliklerin kaydedilemedi", notSavedBody: "Bilgisayar yazamadı, disk dolmuş olabilir. Burada kalıp Projeyi kaydet ile başka bir yere kopya alabilirsin.", stay: "Burada kal", closeAnyway: "Yine de kapat", eraseNothing: "Burada silinecek çizim yok. Fotoğraf ya da yazı silmek için Çizim panelindeki seçeneği aç.",
     storageFailed: "Otomatik kayıt burada çalışmıyor. Tasarımını saklamak için Projeyi kaydet düğmesini kullan.",
     image: "Fotoğraf", stroke: "Çizim", shape: "Şekil", polygon: "Çokgen",
     line: "Çizgi", curve: "Eğri", oval: "Oval", rect: "Dikdörtgen", roundrect: "Yuvarlak köşeli dikdörtgen", triangle: "Üçgen", righttriangle: "Dik üçgen",

@@ -68,7 +68,6 @@ function collectFontFamilies(pages: State[]): Set<string> {
         if (!node || typeof node !== "object") return
         const rec = node as Record<string, unknown>
         if (typeof rec.fontFamily === "string") families.add(rec.fontFamily)
-        if (rec.style && typeof rec.style === "object") walkStyles(rec.style)
         for (const v of Object.values(rec)) {
             if (v && typeof v === "object") walkStyles(v)
         }
@@ -282,6 +281,13 @@ export class CurvedText extends Textbox {
         }
     }
 
+    // Leaving a text is reported once. Fabric would report a changed text a second time (a second undo step),
+    // and break when the first report has already taken an empty text off the page.
+    override exitEditing(): this {
+        (this as unknown as { _textBeforeEdit: string })._textBeforeEdit = this.text
+        return super.exitEditing()
+    }
+
     override exitEditingImpl(): void {
         const center = this.curve ? this.getCenterPoint() : null
         super.exitEditingImpl()
@@ -359,6 +365,7 @@ Path.prototype.shouldCache = function (this: Path): boolean {
 
 const MAX_HISTORY = 80
 const MAX_PAGES = 100
+const MAX_SIDE = 20000 // pixels; a file that asks for more would only crash the app
 const MAX_CANVAS_PIXELS = 40_000_000
 const clampZoom = (zoom: number): number => Math.min(16, Math.max(.03, zoom))
 const copyPage = (page: Page): Page => ({
@@ -368,8 +375,10 @@ const copyPage = (page: Page): Page => ({
 })
 const validPage = (state: State | undefined): state is State =>
     Boolean(state) && Array.isArray(state!.objects)
-    && Number.isFinite(state!.page?.width) && state!.page.width > 0
-    && Number.isFinite(state!.page?.height) && state!.page.height > 0
+    && [state!.page?.width, state!.page?.height].every(v => Number.isFinite(v) && v >= 1 && v <= MAX_SIDE)
+// A very flat page made small must keep at least one pixel, or there is no picture at all.
+const pictureScale = (scale: number, { width, height }: Page): number => Math.max(scale, 1 / Math.min(width, height))
+const known = (data: unknown): boolean => { try { return Boolean(classRegistry.getClass(String((data as ObjectData).type))) } catch { return false } }
 let counter = 0
 export const newId = (): string => Date.now().toString(36) + (counter++).toString(36)
 
@@ -508,6 +517,7 @@ export interface Adjustments {
 export class Editor extends EventTarget {
     declare holder: HTMLElement
     declare canvas: PageCanvas
+    declare cropping: { target: FabricObject; before: Partial<FabricObject> } | null // set by the crop tool
     declare page: Page
     declare pages: State[]
     declare pageIndex: number
@@ -587,9 +597,18 @@ export class Editor extends EventTarget {
         c.on("object:modified", ({ target }) => { this.#normalise(target); this.commit() })
         c.on("text:editing:exited", ({ target }) => {
             if (!target.text.trim()) { c.remove(target); c.discardActiveObject() }
+            else if (!this.timer) {
+                // Only looked at, not changed: no undo step
+                const last = this.history[this.cursor]?.pages[this.pageIndex]?.objects.find(o => o.uid === target.uid)
+                if (last && JSON.stringify(last) === JSON.stringify(this.#packInPlace(target))) return
+            }
             this.commit()
         })
         c.on("text:changed", () => this.emit("selection"))
+        c.on("object:removed", ({ target }) => {
+            const free = (o: FabricObject): void => { if (o instanceof Photo) o.freeTextures(); else if (o instanceof Group) o.getObjects().forEach(free) }
+            free(target)
+        })
         c.on("object:moving", e => this.#snapMove(e))
         c.on("object:rotating", ({ target, e }) => {
             if (this.snapping && !e.altKey) target.rotate(snapAngle(target.angle, 45, 4))
@@ -857,6 +876,7 @@ export class Editor extends EventTarget {
 
     replace(old: FabricObject, next: FabricObject, { select = true } = {}): void {
         const index = this.objects.indexOf(old)
+        if (index < 0) return // undone, or on another page by now
         next.set({ uid: old.uid, name: old.name, userLocked: old.userLocked })
         this.canvas.remove(old)
         this.canvas.insertAt(index, next)
@@ -1424,6 +1444,13 @@ export class Editor extends EventTarget {
     // The place of an item in a multi-selection is relative to that selection. Give it its place on the page only while it is packed.
     // The selection itself must stay: letting go of it at the end of a drag makes Fabric report the drag again, which commits again, without end.
     #packInPlace(o: FabricObject): ReturnType<Editor["pack"]> {
+        // A photo that is being cropped lies there upright and whole. What gets saved is the photo as it was.
+        if (this.cropping?.target === o) {
+            const { before } = this.cropping, shown = Object.fromEntries(Object.keys(before).map(key => [key, o.get(key)]))
+            o.set(before)
+            try { return this.pack(o) }
+            finally { o.set(shown) }
+        }
         const selection = o.group
         if (!(selection instanceof ActiveSelection)) return this.pack(o)
         const { left, top, scaleX, scaleY, skewX, skewY, angle, flipX, flipY } = o
@@ -1517,6 +1544,7 @@ export class Editor extends EventTarget {
     get canRedo(): boolean { return this.cursor < this.history.length - 1 }
 
     #preparePageSwitch(): void {
+        this.emit("leaving")
         this.flushAdjust()
         if ((this.active as IText | undefined)?.isEditing) (this.active as IText).exitEditing()
         if (this.timer) this.commit()
@@ -1524,7 +1552,7 @@ export class Editor extends EventTarget {
 
     // `place` sets the page list at the same moment as the objects change. Doing it earlier would let an autosave
     // in between store the old objects under the new page.
-    async #applyLive(state: State, place: () => void): Promise<void> {
+    async #applyLive(state: State, place: () => void, wanted = (): boolean => true): Promise<boolean> {
         this.restoring = true
         clearTimeout(this.adjustTimer!)
         this.adjustTimer = null
@@ -1532,6 +1560,7 @@ export class Editor extends EventTarget {
         try {
             const resized = state.page.width !== this.page.width || state.page.height !== this.page.height
             const objects = await this.unpack(state.objects)
+            if (!wanted()) return false
             this.canvas.discardActiveObject()
             place()
             this.canvas.remove(...this.objects)
@@ -1549,29 +1578,44 @@ export class Editor extends EventTarget {
         }
         this.emit("selection")
         this.emit("layers")
+        return true
     }
 
     step(by: number): Promise<void> {
         this.#preparePageSwitch()
-        const next = this.cursor + by
-        if (next < 0 || next >= this.history.length) return this.busy
-        const from = this.history[this.cursor].pages, to = this.history[next]
-        this.cursor = next
-        // Show the page where something changes, not the one where the older step happened to be made.
-        const changed = to.pages.flatMap((page, i) => page === from[i] ? [] : [i])
-        const here = to.pages.length > from.length || (to.pages.length === from.length && changed.length === 1)
-        return this.restore(here ? { pages: to.pages, index: changed[0] } : to)
-    }
-
-    restore(step: Step): Promise<void> {
+        // In turn: a page that is still being added or copied must be in the history first.
         this.busy = this.busy.catch(() => {}).then(async () => {
-            const pages = step.pages.slice()
-            const index = Math.max(0, Math.min(pages.length - 1, step.index))
-            await this.#applyLive(pages[index], () => { this.pages = pages; this.pageIndex = index })
-            this.emit("pages", { all: true })
-            this.emit("change", { restored: true })
+            this.#preparePageSwitch()
+            const next = this.cursor + by
+            if (next < 0 || next >= this.history.length) return
+            const from = this.history[this.cursor].pages, to = this.history[next]
+            this.cursor = next
+            // Show the page where something changes, not the one where the older step happened to be made.
+            const changed = to.pages.flatMap((page, i) => page === from[i] ? [] : [i])
+            const here = to.pages.length > from.length || (to.pages.length === from.length && changed.length === 1)
+            await this.#show(here ? { pages: to.pages, index: changed[0] } : to)
         })
         return this.busy
+    }
+
+    // `wanted` is asked again after the pictures are read: by then another design may have been chosen.
+    restore(step: Step, wanted?: () => boolean): Promise<void> {
+        this.busy = this.busy.catch(() => {}).then(() => this.#show(step, wanted))
+        return this.busy
+    }
+
+    async #show(step: Step, wanted?: () => boolean): Promise<void> {
+        const pages = step.pages.slice()
+        const index = Math.max(0, Math.min(pages.length - 1, step.index))
+        if (!await this.#applyLive(pages[index], () => { this.pages = pages; this.pageIndex = index }, wanted)) return
+        this.emit("pages", { all: true })
+        this.emit("change", { restored: true })
+    }
+
+    // The open page as it is now. Unchanged it stays the same object: undo compares pages, and its small picture is kept.
+    #liveState(): State {
+        const live = this.snapshot(), old = this.pages[this.pageIndex]
+        return old && JSON.stringify(live) === JSON.stringify(old) ? old : live
     }
 
     // ---- pages ----
@@ -1582,7 +1626,7 @@ export class Editor extends EventTarget {
             this.#preparePageSwitch()
             const fresh: State = { page: copyPage(this.page), objects: [] }
             const nextPages = this.pages.slice(), nextIndex = this.pageIndex + 1
-            nextPages[this.pageIndex] = this.snapshot()
+            nextPages[this.pageIndex] = this.#liveState()
             nextPages.splice(nextIndex, 0, fresh)
             await this.#applyLive(fresh, () => { this.pages = nextPages; this.pageIndex = nextIndex })
             this.commit()
@@ -1597,7 +1641,7 @@ export class Editor extends EventTarget {
         this.busy = this.busy.catch(() => {}).then(async () => {
             if (this.pages.length >= MAX_PAGES) return
             this.#preparePageSwitch()
-            const snap = this.snapshot()
+            const snap = this.#liveState()
             const cloneData = (data: ObjectData): ObjectData => ({
                 ...data,
                 uid: newId(),
@@ -1654,9 +1698,8 @@ export class Editor extends EventTarget {
         this.busy = this.busy.catch(() => {}).then(async () => {
             if (index < 0 || index >= this.pages.length || index === this.pageIndex) return
             this.#preparePageSwitch()
-            // An unchanged page stays the same object: undo compares pages, and its small picture is kept.
-            const live = this.snapshot(), pages = this.pages.slice()
-            if (JSON.stringify(live) !== JSON.stringify(pages[this.pageIndex])) pages[this.pageIndex] = live
+            const pages = this.pages.slice()
+            pages[this.pageIndex] = this.#liveState()
             await this.#applyLive(pages[index], () => { this.pages = pages; this.pageIndex = index })
             this.emit("pages", { index })
         })
@@ -1693,7 +1736,8 @@ export class Editor extends EventTarget {
         return { app: "tasarim-atolyesi", format: 2, title, ...pages[0], more: pages.slice(1), assets: ready, ...extra }
     }
 
-    async open(project: Project): Promise<void> {
+    // False when it was not wanted any more before it was ready.
+    async open(project: Project, wanted = (): boolean => true): Promise<boolean> {
         if (project?.app !== "tasarim-atolyesi" || (project.format !== 1 && project.format !== 2)) throw new Error("format")
         const rawPages: State[] = [{ page: project.page, objects: project.objects }]
         if (project.format === 2) {
@@ -1708,7 +1752,12 @@ export class Editor extends EventTarget {
         }
         for (const [id, src] of incoming) this.assets.set(id, src)
         const safe = (data: ObjectData): ObjectData | null => {
-            if (!data || typeof data !== "object") return null
+            if (!data || typeof data !== "object" || !known(data)) return null
+            // One unknown part would keep the whole page from opening.
+            for (const key of ["fill", "stroke", "clipPath", "shadow", "path"] as const) {
+                const part = (data as unknown as Record<string, unknown>)[key]
+                if (part && typeof part === "object" && !Array.isArray(part) && "type" in part && !known(part)) return null
+            }
             if (data.type === "Image" && !this.assets.has(data.assetId!)) return null
             const { src, ...rest } = data
             if (rest.globalCompositeOperation !== undefined) rest.globalCompositeOperation = safeBlend(rest.globalCompositeOperation)
@@ -1783,13 +1832,16 @@ export class Editor extends EventTarget {
             }
         })
         if (project.fonts) await importOwnFonts(project.fonts, collectFontFamilies(cleanPages))
+        if (!wanted()) return false
+        await this.restore({ pages: cleanPages, index: 0 }, wanted)
+        if (!wanted()) return false
         this.title = typeof project.title === "string" ? project.title : ""
-        await this.restore({ pages: cleanPages, index: 0 })
         this.history = []
         this.cursor = -1
         this.commit()
         this.fit()
         this.emit("pages", { all: true })
+        return true
     }
 
     // The design stays in the middle of the new page.
@@ -1862,7 +1914,7 @@ export class Editor extends EventTarget {
         c.exporting = { transparent }
         try {
             c.viewportTransform = [1, 0, 0, 1, 0, 0]
-            return c.toCanvasElement(scale, { left: 0, top: 0, width: this.page.width, height: this.page.height })
+            return c.toCanvasElement(pictureScale(scale, this.page), { left: 0, top: 0, width: this.page.width, height: this.page.height })
         } finally {
             c.exporting = null
             hidden.forEach(o => { o.visible = true })
@@ -1872,10 +1924,33 @@ export class Editor extends EventTarget {
     }
 
     // Renders any page to a canvas without disturbing what is on screen.
-    async renderPage(index: number, { scale = 1, transparent = false }: { scale?: number; transparent?: boolean } = {}): Promise<HTMLCanvasElement> {
-        if (index < 0 || index >= this.pages.length) throw new Error("page")
+    fontFamilies(): Set<string> { return collectFontFamilies(this.allPages()) }
+
+    // After a font came or went the letters have other widths.
+    measureTexts(): void {
+        const visit = (o: FabricObject): void => {
+            if (o instanceof Group) o.getObjects().forEach(visit)
+            else if (o instanceof IText) { o.initDimensions(); o.dirty = true; o.setCoords() }
+        }
+        this.objects.forEach(visit)
+        this.canvas.requestRenderAll()
+    }
+
+    // All pages as they are now. A long download works from this, so it does not notice later changes.
+    allPages(): State[] {
+        const live = this.snapshot()
+        return this.pages.map((p, i) => i === this.pageIndex ? live : p)
+    }
+
+    #stateOf(page: number | State): State {
+        const state = typeof page === "number" ? this.pages[page] : page
+        if (!state) throw new Error("page")
+        return state
+    }
+
+    async renderPage(index: number | State, { scale = 1, transparent = false }: { scale?: number; transparent?: boolean } = {}): Promise<HTMLCanvasElement> {
         if (index === this.pageIndex) return this.render({ scale, transparent })
-        const state = this.pages[index]
+        const state = this.#stateOf(index)
         const { width, height } = state.page
         const objects = await this.unpack(state.objects)
         const off = new OffscreenPage(canvasOf(width, height), { width, height, renderOnAddRemove: false, enableRetinaScaling: false })
@@ -1884,18 +1959,17 @@ export class Editor extends EventTarget {
         try {
             off.add(...objects)
             off.viewportTransform = [1, 0, 0, 1, 0, 0]
-            return off.toCanvasElement(scale, { left: 0, top: 0, width, height })
+            return off.toCanvasElement(pictureScale(scale, state.page), { left: 0, top: 0, width, height })
         } finally {
             await off.dispose()
         }
     }
 
     // A page taken apart for PowerPoint: plain texts stay texts, everything else becomes a picture of its own.
-    async pageToSlide(index: number, editable: boolean): Promise<Slide> {
+    async pageToSlide(index: number | State, editable: boolean): Promise<Slide> {
         this.flushAdjust()
-        const state = this.pages[index]
-        if (!state) throw new Error("page")
-        const { width, height } = state.page, scale = Math.min(4, 2400 / Math.max(width, height))
+        const state = this.#stateOf(index)
+        const { width, height } = state.page, scale = pictureScale(Math.min(4, 2400 / Math.max(width, height)), state.page)
         const off = new OffscreenPage(canvasOf(width, height), { width, height, renderOnAddRemove: false, enableRetinaScaling: false })
         off.page = state.page
         off.viewportTransform = [1, 0, 0, 1, 0, 0]
@@ -1962,10 +2036,9 @@ export class Editor extends EventTarget {
         }
     }
 
-    async pageToSVG(index: number, transparent = false): Promise<string> {
-        if (index < 0 || index >= this.pages.length) throw new Error("page")
+    async pageToSVG(index: number | State, transparent = false): Promise<string> {
         if (index === this.pageIndex) return this.toSVG(transparent)
-        const state = this.pages[index]
+        const state = this.#stateOf(index)
         const { width, height, background } = state.page
         const objects = await this.unpack(state.objects)
         const off = new OffscreenPage(canvasOf(width, height), { width, height, renderOnAddRemove: false, enableRetinaScaling: false })

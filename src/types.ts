@@ -26,7 +26,7 @@ export interface Design { name: string; width: number; height: number; backgroun
 export interface Made { id: string; prompt: string; design: Design }
 
 /** A design in the My designs list. */
-export interface Card { id: string; title: string; width: number; height: number; time: number; picture: string; pages?: number }
+export interface Card { id: string; title: string; width: number; height: number; time: number; picture: string; pages?: number; fonts?: string[] }
 
 export type ToolName = "select" | "lasso" | "erase" | "fill" | "gradient" | "pick" | "text" | "pan" | "zoom" | "draw" | "shape" | "polygon" | "clone" | "heal" | "mask"
 export interface ToolOptions {

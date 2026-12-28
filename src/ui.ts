@@ -1,12 +1,12 @@
 // Buttons, panels and the bar of the selected object.
 import { FabricImage, Group, IText, Path, Point, Shadow } from "fabric"
-import { FONTS, SYSTEM_FONTS, addOwnFont, importOwnFonts, loadStoredFonts, ownFontNames, primaryFont, removeOwnFont } from "./fonts.ts"
+import { exportOwnFonts, FONTS, SYSTEM_FONTS, addOwnFont, importOwnFonts, loadStoredFonts, ownFontNames, primaryFont, removeOwnFont } from "./fonts.ts"
 import { language, setLanguage, t } from "./i18n.ts"
 import { DIRECTIONS, firstColor, gradientOf, GRADIENTS } from "./gradient.ts"
 import { icon } from "./icons.ts"
 import { SHAPES, shapePath } from "./shapes.ts"
 import { fitRect } from "./snap.ts"
-import { deleteDesign, lastDesign, listDesigns, loadDesign, loadMade, saveDesign, saveMade } from "./store.ts"
+import { deleteDesign, lastDesign, listDesigns, allSaved, setCurrent, loadDesign, loadMade, saveDesign, saveMade } from "./store.ts"
 import { AI_MODELS, askDesign } from "./ai.ts"
 import { DESIGNS, RATIOS, ratioSize, SIZES } from "./templates.ts"
 import { BLENDS, FRAMES, isClosedShape, LOOKS, newId, safeBlend, rgba } from "./editor.ts"
@@ -93,12 +93,15 @@ const hexOf = (fill: unknown): string => {
     return "#" + rgba(color).slice(0, 3).map(v => v.toString(16).padStart(2, "0")).join("")
 }
 
-export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
+export function startUI(editor: Editor, tools: Tools): { back: () => boolean; closing: () => Promise<string> } {
     const state: EditorState = { panel: "templates", type: "png", scale: 1, transparent: false, editableText: true, quality: 92, drawShapes: false, pages: null }
     const live: Live = {}
     let popup: PopupState | null = null, toastTimer: ReturnType<typeof setTimeout> | null = null, thumbs: ThumbCard[] | null = null
     let generation = 0 // changes with every new design, so late photos do not land on it
     let designId = newId() // where this design is kept in My designs
+    let untouchedTitle = ""
+    let refused: Step | null = null // the state that could not be saved when another design was to be opened
+    let replaced: { first: Step; old: { id: string; title: string }; now: { id: string; title: string } } | null = null // the last design could not be kept: Undo brings it back
     let untouched: Step | null = null // the first step of a ready design: only looking at it does not keep it
     let mine: Card[] = [], asked: string | null = null // the list, and the design whose Delete was pressed once
     let askedFont: string | null = null // the own font whose Delete was pressed once
@@ -339,11 +342,19 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
     const newPage = (width: number, height: number) => startDesign({ width, height, background: "#ffffff" })
 
     // The design that was open goes to My designs. Only if that fails can Undo bring it back here.
-    function startDesign({ width, height, background }: { width: number; height: number; background: Background }, items: Row[] = [], keep = true) {
-        generation++
+    async function startDesign({ width, height, background }: { width: number; height: number; background: Background }, items: Row[] = [], keep = true) {
+        const turn = ++generation
+        // Another design or page is just being put there: wait, or it would land on top of the new one.
+        while (editor.restoring) { await editor.busy.catch(() => {}); if (turn !== generation) return }
         tools.use("select")
+        // Undo reaches back to the earlier design only if it could not be kept.
+        let saved: boolean | void = false, lost = false
+        if (keep && (unsaved || editor.timer || editor.objects.length || editor.pages.length > 1)) {
+            try { await flushShown(); saved = await keepDesign() } catch { lost = true }
+            if (turn !== generation) return
+        }
+        const old = { id: designId, title: editor.title ?? "" }
         editor.canvas.discardActiveObject()
-        const hadObjects = editor.objects.length > 0, kept = keep ? keepDesign() : Promise.resolve()
         editor.canvas.remove(...editor.objects)
         Object.assign(editor.page, { width, height, background })
         delete editor.page.guides
@@ -357,11 +368,14 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
         editor.emit("pages", { all: true })
         editor.fit()
         const first = untouched = editor.history[editor.cursor]
-        kept.then(saved => {
+        untouchedTitle = ""
+        replaced = lost ? { first, old, now: { id: designId, title: "" } } : null
+        if (lost) toast(t("replaceDesign"))
+        else {
             editor.forgetBefore(first)
             history()
             if (saved) toast(t("keptDesign"))
-        }, () => { if (hadObjects) toast(t("replaceDesign")) })
+        }
         foldOnPhone()
     }
 
@@ -523,7 +537,7 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
         }
         const native = (window as NativeWindow).webkit?.messageHandlers?.save
         if (native) {
-            const data = await new Promise<string>(resolve => { const r = new FileReader(); r.onload = () => resolve(r.result as string); r.readAsDataURL(blob) })
+            const data = await dataURL(blob)
             native.postMessage(JSON.stringify({ name, data: data.slice(data.indexOf(",") + 1) }))
             return
         }
@@ -551,7 +565,7 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
         return encode(el, type, type === "image/png" ? undefined : state.quality / 100)
     }
 
-    async function pictureOf(index: number, type: string, scale: number, transparent: boolean): Promise<Blob> {
+    async function pictureOf(index: State, type: string, scale: number, transparent: boolean): Promise<Blob> {
         const el = await editor.renderPage(index, { scale, transparent })
         if (type === "image/jpeg") paintWhiteBehind(el)
         return encode(el, type, type === "image/png" ? undefined : state.quality / 100)
@@ -565,15 +579,19 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
         ;(editor.active as IText | undefined)?.isEditing && (editor.active as IText).exitEditing()
         if (editor.timer) editor.commit()
         const scope = whichPages()
-        const indices = scope === "all" ? editor.pages.map((_, i) => i) : [editor.pageIndex]
-        const base = fileName()
+        if (tools.crop) tools.cancelCrop()
+        const all = editor.allPages(), indices = scope === "all" ? all : [all[editor.pageIndex]], here = generation
+        // Its photos may be gone once another design is open: better no file than one with holes.
+        const still = () => { if (here !== generation) throw new Error("design changed") }
+        const base = fileName(), title = editor.title || t("untitled")
         closePopup()
         const slow = setTimeout(() => toast(t("preparing")), 300)
         try {
             if (type === "pdf") {
                 const pdfPages: PDFPage[] = []
                 for (const i of indices) {
-                    const p = editor.pages[i].page
+                    still()
+                    const p = i.page
                     const longest = Math.max(p.width, p.height, 1)
                     const scale = longest < 2400 ? 2400 / longest : longest > 5000 ? 5000 / longest : 1
                     const el = await editor.renderPage(i, { scale })
@@ -583,12 +601,13 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
                     const [width, height] = pointsOf(p.width, p.height)
                     pdfPages.push({ jpeg, pixelWidth: el.width, pixelHeight: el.height, width, height })
                 }
-                return await saveBlob(makePDF(pdfPages, editor.title || t("untitled")), base + ".pdf")
+                still()
+                return await saveBlob(makePDF(pdfPages, title), base + ".pdf")
             }
             if (type === "pptx") {
-                const slides = [], first = editor.pages[indices[0]].page, { width, height } = first
-                for (const i of indices) slides.push(fitSlide(await editor.pageToSlide(i, state.editableText), editor.pages[i].page, first))
-                return await saveBlob(makePPTX(slides, width, height, editor.title || t("untitled")), base + ".pptx")
+                const slides = [], first = indices[0].page, { width, height } = first
+                for (const i of indices) { slides.push(fitSlide(await editor.pageToSlide(i, state.editableText), i.page, first)); still() }
+                return await saveBlob(makePPTX(slides, width, height, title), base + ".pptx")
             }
             if (type === "svg") {
                 if (indices.length === 1) return await saveBlob(new Blob([await editor.pageToSVG(indices[0], state.transparent)], { type: "image/svg+xml" }), base + ".svg")
@@ -596,6 +615,7 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
                 const files: { name: string; data: Uint8Array }[] = []
                 for (let n = 0; n < indices.length; n++) {
                     files.push({ name: `${base} ${n + 1}.svg`, data: enc.encode(await editor.pageToSVG(indices[n], state.transparent)) })
+                    still()
                 }
                 return await saveBlob(makeZip(files), base + ".zip")
             }
@@ -609,6 +629,7 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
             const files: { name: string; data: Uint8Array }[] = []
             for (let n = 0; n < indices.length; n++) {
                 const blob = await pictureOf(indices[n], mime, state.scale, state.transparent && type !== "jpg")
+                still()
                 const ext = type === "webp" && blob.type === "image/png" ? "png" : type
                 files.push({ name: `${base} ${n + 1}.${ext}`, data: new Uint8Array(await blob.arrayBuffer()) })
             }
@@ -623,6 +644,7 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
 
     async function copyImage() {
         closePopup()
+        if (tools.crop) tools.cancelCrop()
         try {
             const native = (window as NativeWindow).webkit?.messageHandlers?.copy
             const blob = picture("image/png", 1, state.transparent)
@@ -647,20 +669,21 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
 
     async function openProject(file: File) {
         try {
-            await openData(JSON.parse(await file.text()))
+            const turn = ++generation, text = await file.text()
+            if (turn === generation) await openData(JSON.parse(text))
         } catch {
             toast(t("openFailed"))
         }
     }
 
-    async function openData(project: Project | undefined, id = newId()) {
+    // `known`: it comes from My designs, so there is no need to write it again.
+    async function openData(project: Project | undefined, id = newId(), known = false) {
         const mine = ++generation
         const families = new Set<string>()
         const walkStyles = (node: unknown) => {
             if (!node || typeof node !== "object") return
             const rec = node as Record<string, unknown>
             if (typeof rec.fontFamily === "string") families.add(rec.fontFamily)
-            if (rec.style && typeof rec.style === "object") walkStyles(rec.style)
             for (const v of Object.values(rec)) if (v && typeof v === "object") walkStyles(v)
         }
         const visit = (o: ObjectData) => {
@@ -670,14 +693,27 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
         }
         project?.objects?.forEach?.(visit)
         if (Array.isArray(project?.more)) project.more.forEach(p => p?.objects?.forEach?.(visit))
-        if (project?.fonts) await importOwnFonts(project.fonts, families)
+        if (project?.app !== "tasarim-atolyesi") throw new Error("format")
+        if (project.fonts) await importOwnFonts(project.fonts, families)
         await Promise.all([...families].map(f => fontReady(String(f))))
         if (mine !== generation) return
         if (tools.crop) tools.cancelCrop()
-        keepDesign().catch(() => {})
-        await editor.open(project!)
+        // There is no Undo back to the design that was open. If it cannot be kept, say so and open the new one only when asked again.
+        try { await flushShown() } catch {
+            const now = editor.history[editor.cursor]
+            if (refused !== now) { refused = now; return toast(t("openWouldLose")) }
+        }
+        if (mine !== generation || !await editor.open(project, () => mine === generation)) return
         designId = id
-        untouched = null
+        untouched = known ? editor.history[editor.cursor] : null
+        untouchedTitle = editor.title ?? ""
+        replaced = null
+        if (known) {
+            clearTimeout(saving!)
+            saving = null
+            unsaved = false
+            setCurrent(id).catch(() => {})
+        }
         drawTop()
         if (state.panel === "text") drawPanel()
         drawRulers()
@@ -685,23 +721,30 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
 
     // ---- My designs: every design is kept on this device by itself ----
     let saving: ReturnType<typeof setTimeout> | null = null
+    let unsaved = false // something changed that is not on the disk yet, or could not be written
     function saveSoon() {
+        unsaved = true
         clearTimeout(saving!)
         saving = setTimeout(() => {
             // Not in the middle of a movement
             if ((editor.canvas as CanvasWithTransform)._currentTransform) return saveSoon()
-            keepDesign().catch(() => { if (!live.warned) { live.warned = true; toast(t("storageFailed")) } })
+            keepDesign().catch(() => { if (!live.warned) { live.warned = true; toast(t("storageFailed")) }; retry() })
         }, 800)
     }
+
+    // The disk may have room again later
+    const retry = () => setTimeout(() => { if (unsaved && !saving) saveSoon() }, 20000)
 
     // Reads the page at once, so it may change right after this call. An empty page is not worth a place in the list.
     async function keepDesign() {
         clearTimeout(saving!)
         saving = null
         const id = designId
-        const changed = editor.history[editor.cursor] !== untouched || editor.timer || (editor.active as IText | undefined)?.isEditing || editor.title
+        const changed = editor.history[editor.cursor] !== untouched || editor.timer || (editor.active as IText | undefined)?.isEditing || (editor.title ?? "") !== untouchedTitle
+        const listed = mine.some(card => card.id === id)
+        if (!changed && listed) return true
         const hasContent = editor.objects.length > 0 || editor.pages.length > 1 || editor.pages.some(p => p.objects.length > 0)
-        if (!mine.some(card => card.id === id) && (!hasContent || !changed)) return false
+        if (!listed && (!hasContent || !changed)) return false
         const project = editor.project({ includeFonts: false })
         const { width, height } = editor.pages[0]?.page ?? editor.page
         const pageCount = editor.pages.length
@@ -710,15 +753,46 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
             ? editor.objects.find(o => o instanceof IText)?.text
             : editor.pages[0]?.objects.map(o => o.text).find((v): v is string => typeof v === "string")
         const words = firstText?.replace(/\s+/g, " ").trim().slice(0, 40)
-        const baseCard = { id, title: editor.title || words || "", width, height, time: Date.now(), pages: pageCount }
+        const fonts = Object.keys(exportOwnFonts(editor.fontFamilies()))
+        const keptTitle = editor.title ?? ""
+        const baseCard = { id, ...(fonts.length ? { fonts } : {}), title: editor.title || words || "", width, height, time: Date.now(), pages: pageCount }
         const cardOrPromise: Card | Promise<Card> = editor.pageIndex === 0
             ? { ...baseCard, picture: editor.render({ scale: thumbScale }).toDataURL("image/webp", .85) }
             : editor.renderPage(0, { scale: thumbScale }).then(el => ({ ...baseCard, picture: el.toDataURL("image/webp", .85) }))
-        await saveDesign(cardOrPromise, project)
+        unsaved = false
+        const step = editor.history[editor.cursor]
+        try { await saveDesign(cardOrPromise, project) } catch (error) { unsaved = true; throw error }
+        // What is on the disk needs no second writing
+        if (!unsaved && id === designId) { untouched = step; untouchedTitle = keptTitle }
         const card = await cardOrPromise
         mine = [card, ...mine.filter(c => c.id !== id)]
         refreshMine()
         return true
+    }
+
+    // Before the window closes: finish what is being written and wait until it is on the disk.
+    async function flush(): Promise<void> {
+        const text = editor.active as IText | undefined
+        if (text?.isEditing) text.exitEditing()
+        await editor.busy.catch(() => {})
+        if (editor.timer || editor.adjustTimer) editor.commit()
+        if (unsaved) await keepDesign()
+        await allSaved()
+    }
+
+    async function flushShown(): Promise<void> {
+        const slow = setTimeout(() => toast(t("savingNow")), 400)
+        try { await flush() } finally { clearTimeout(slow) }
+    }
+
+    // The Linux window asks this when it is closed, and stays open when the answer is a problem.
+    async function closing(): Promise<string> {
+        try {
+            await flushShown()
+            return ""
+        } catch {
+            return JSON.stringify({ title: t("notSavedTitle"), body: t("notSavedBody"), stay: t("stay"), leave: t("closeAnyway") })
+        }
     }
 
     const refreshMine = () => { if (state.panel === "mine") drawPanel() }
@@ -726,8 +800,9 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
     async function openMine(id: string) {
         if (id === designId) return foldOnPhone()
         try {
-            const project = await loadDesign(id)
-            await openData(project, id)
+            const turn = ++generation, project = await loadDesign(id)
+            if (turn !== generation) return // something else was chosen meanwhile
+            await openData(project, id, true)
             foldOnPhone()
         } catch {
             toast(t("mineFailed"))
@@ -739,7 +814,7 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
         asked = null
         if (id === designId) {
             clearTimeout(saving!)
-            startDesign({ ...editor.page, background: "#ffffff" }, [], false)
+            await startDesign({ ...editor.page, background: "#ffffff" }, [], false)
         }
         try {
             await deleteDesign(id)
@@ -758,6 +833,12 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
             asked === card.id
                 ? h("button", { class: "sure", type: "button", onclick: () => removeMine(card.id) }, t("sureDelete"))
                 : button("x", t("remove"), () => removeMine(card.id))))
+    }
+
+    // Designs in the list keep only the name of an own font.
+    const fontUse = (font: string): string => {
+        const n = mine.filter(card => card.fonts?.includes(font)).length
+        return n ? t("fontInUse", String(n)) : ""
     }
 
     // ---- left side ----
@@ -814,8 +895,8 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
                         editor.add(editor.centre(editor.text(f, { fontFamily: f, fontWeight: 400, fontSize: Math.round(editor.page.width * .09), width: editor.page.width * .8 })))
                     } }, f),
                     askedFont === f
-                        ? h("button", { class: "sure", type: "button", onclick: async () => { askedFont = null; await removeOwnFont(f); drawPanel(); drawBar() } }, t("sureDelete"))
-                        : button("x", t("remove"), () => { askedFont = f; drawPanel() }))),
+                        ? h("button", { class: "sure", type: "button", title: fontUse(f), onclick: async () => { askedFont = null; await removeOwnFont(f); editor.measureTexts(); drawPanel(); drawBar() } }, t("sureDelete"))
+                        : button("x", t("remove"), () => { askedFont = f; if (fontUse(f)) toast(fontUse(f)); drawPanel() }))),
                 h("h2", {}, t("textStyles")),
                 ...FONTS.map(([f, bold]) => h("button", { class: "bigtext", type: "button", style: `font-family:"${f}";font-size:22px;font-weight:${bold ? 700 : 400}`, onclick: async () => {
                     await fontReady(f)
@@ -956,13 +1037,15 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
         const icons: Record<Direction, string> = { down: "arrow-down", right: "arrow-right", "down-right": "arrow-down-right", "up-right": "arrow-up-right", out: "circle-dot" }
         const draw = () => {
             const now = gradientOf(read()), direction: Direction = now?.direction ?? "down"
-            const set = (change: Partial<Blend>, again = true) => { apply({ direction, ...gradientOf(read()), ...change } as Blend); if (again) draw() }
+            // Two equal colours are no gradient any more for read(), but the buttons are still there.
+            let last = now
+            const set = (change: Partial<Blend>, again = true) => { last = { direction, ...last, ...gradientOf(read()), ...change } as Blend; apply(last); if (again) draw() }
             box.replaceChildren(
                 h("div", { class: "grid four" }, GRADIENTS.map(([from, to]) => h("button", { class: "blend", type: "button", title: `${from} → ${to}`, "aria-label": `${t("gradient")} ${from} ${to}`,
                     "aria-pressed": String(now?.from === from && now?.to === to), style: `background:${direction === "out" ? `radial-gradient(closest-side,${from},${to})` : `linear-gradient(${css[direction]},${from},${to})`}`, onclick: () => set({ from, to }) }))),
                 ...(now ? [
-                    h("div", { class: "row" }, h("div", { class: "pair" }, colorInput(t("color1"), now.from, c => set({ from: c }, false)), button("arrow-left-right", t("swap"), () => set({ from: gradientOf(read())!.to, to: gradientOf(read())!.from })), colorInput(t("color2"), now.to, c => set({ to: c }, false))),
-                        off && h("button", { class: "plain", type: "button", onclick: () => { apply(gradientOf(read())!.from); draw() } }, off)),
+                    h("div", { class: "row" }, h("div", { class: "pair" }, colorInput(t("color1"), now.from, c => set({ from: c }, false)), button("arrow-left-right", t("swap"), () => set({ from: last!.to, to: last!.from })), colorInput(t("color2"), now.to, c => set({ to: c }, false))),
+                        off && h("button", { class: "plain", type: "button", onclick: () => { apply(last!.from); draw() } }, off)),
                     h("div", { class: "directions" }, (Object.keys(DIRECTIONS) as Direction[]).map(d => button(icons[d], t("to-" + d), () => set({ direction: d }), { text: true, "aria-pressed": String(d === direction) })))
                 ] : []))
         }
@@ -1020,9 +1103,17 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
     const nameOf = (o: FabricObject) => o.name && !SHAPES.includes(o.name) && !BRUSHES.includes(o.name) && o.name !== "polygon" && o.name !== "fill" ? o.name
         : o instanceof IText ? o.text.replace(/\s+/g, " ").slice(0, 40) || t("text") : t(o.name || o.kind || "shape")
 
+    const layerThumbs = new WeakMap<FabricObject, { look: string; url: string }>()
     function layerThumb(o: FabricObject) {
+        // With hundreds of layers, drawing them all again after every change takes seconds.
+        const look = JSON.stringify({ ...editor.pack(o), left: 0, top: 0, name: "" }), old = layerThumbs.get(o)
+        if (old?.look === look) return old.url
         const r = o.getBoundingRect(), scale = Math.min(68 / Math.max(r.width, r.height, 1), 2)
-        try { return o.toCanvasElement({ multiplier: scale, enableRetinaScaling: false }).toDataURL() } catch { return "" }
+        try {
+            const url = o.toCanvasElement({ multiplier: scale, enableRetinaScaling: false }).toDataURL()
+            layerThumbs.set(o, { look, url })
+            return url
+        } catch { return "" }
     }
 
     function layerRows() {
@@ -1133,7 +1224,11 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
             const builtin = [...FONTS.map(f => f[0]), ...SYSTEM_FONTS]
             const now = primaryFont(o.fontFamily)
             const unknown = !own.includes(now) && !builtin.includes(now)
-            const toggle = (name: string, label: string, prop: "fontWeight" | "fontStyle" | "underline" | "linethrough", on: string | number | boolean, off: string | number | boolean) => button(name, label, () => { editor.update({ [prop]: o[prop] === on ? off : on }); drawBar() }, { "aria-pressed": String(o[prop] === on) })
+            const toggle = (name: string, label: string, prop: "fontWeight" | "fontStyle" | "underline" | "linethrough", on: string | number | boolean, off: string | number | boolean) => {
+                // While some letters are marked, the button is about those letters.
+                const isOn = () => o.isEditing && o.selectionStart !== o.selectionEnd ? o.getSelectionStyles(o.selectionStart, o.selectionEnd, true).every(s => (s[prop] ?? o[prop]) === on) : o[prop] === on
+                return button(name, label, () => { editor.update({ [prop]: isOn() ? off : on }); drawBar() }, { "aria-pressed": String(isOn()) })
+            }
             const lines = o.text.split("\n").filter(l => l.trim().length > 0)
             const isList = lines.length > 0 && lines.every(l => l.startsWith("• "))
             parts.push(
@@ -1507,13 +1602,17 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
         const mod = e.ctrlKey || e.metaKey, key = e.key.toLowerCase()
         if (mod && key === "s") { e.preventDefault(); return void saveProject() }
         if (typing(e)) return
+        // An open menu has the keyboard: Delete must not hit the item behind it. Undo still works, to try things out in the menu.
+        if (popup && !(mod && (key === "z" || key === "y"))) return
+        if (mod && key === "z" && tools.crop) { e.preventDefault(); return tools.cancelCrop() }
         if (mod) {
             const run: (() => unknown) | undefined = ({ z: () => editor.step(e.shiftKey ? 1 : -1), y: () => editor.step(1), c: () => editor.copy(), x: async () => { await editor.copy(); editor.remove() }, d: () => editor.duplicate(),
                 a: () => editor.select(editor.objects.filter(o => o.selectable)), g: () => e.shiftKey ? editor.ungroup() : editor.group(), 0: () => editor.fit(), "+": () => editor.zoomTo(editor.zoom * 1.25), "=": () => editor.zoomTo(editor.zoom * 1.25), "-": () => editor.zoomTo(editor.zoom / 1.25) } as Record<string, () => unknown>)[key]
-            if (run) { e.preventDefault(); if (key === "c" || key === "x") lastCopy = "object"; run() }
+            if (run) { e.preventDefault(); if (tools.crop && "axydg".includes(key)) tools.cancelCrop(); if (key === "c" || key === "x") lastCopy = "object"; run() }
             return
         }
         if (e.key === " " && !(e.target as Element).matches?.("button")) { e.preventDefault(); if (!e.repeat) tools.panning = true; return }
+        if (e.key === "Enter" && (e.target as Element).matches?.("button, summary")) return
         if (e.key === "Enter" && tools.crop) return tools.applyCrop()
         if (e.key === "Enter" && tools.name === "polygon") return tools.finish()
         if (e.key === "PageUp") { e.preventDefault(); if (tools.crop) tools.cancelCrop(); return void editor.goTo(editor.pageIndex - 1) }
@@ -1531,6 +1630,7 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
     let lastCopy: string | null = null
     addEventListener("paste", async e => {
         if (typing(e)) return
+        if (tools.crop) tools.cancelCrop()
         const files = [...e.clipboardData!.files].filter(f => f.type.startsWith("image/"))
         const words = e.clipboardData!.getData("text/plain")
         if (lastCopy === "object" && editor.clipboard) { e.preventDefault(); return editor.paste() }
@@ -1806,6 +1906,16 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
     editor.addEventListener("layers", refreshLayers)
     editor.addEventListener("change", e => {
         history()
+        if (editor.history[editor.cursor] !== untouched) untouched = null
+        if (replaced) {
+            const first = editor.history.indexOf(replaced.first), side = first > editor.cursor ? replaced.old : replaced.now
+            if (side.id !== designId) {
+                (side === replaced.old ? replaced.now : replaced.old).title = editor.title ?? ""
+                designId = side.id
+                editor.title = side.title
+                drawTop()
+            }
+        }
         saveSoon()
         if ((e as CustomEvent<{ restored?: boolean }>).detail?.restored) {
             if (["clone", "heal", "mask"].includes(tools.name) && !tools.retouchTarget) tools.use("select")
@@ -1825,6 +1935,10 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
     editor.addEventListener("hint", e => toast(t((e as CustomEvent<{ key: string }>).detail.key)))
 
     // ---- start ----
+    // After a crash the Linux window opens the page again: #recovered brings the last design back,
+    // #fresh does not, because that design may be what crashed it.
+    const hash = location.hash, fresh = hash === "#fresh"
+    if (hash) location.hash = ""
     try {
         ai.key = localStorage.getItem("openrouter-key") ?? ""
         ai.model = AI_MODELS.find(m => m[0] === localStorage.getItem("ai-model"))?.[0] ?? ai.model
@@ -1847,14 +1961,13 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
     // A phone may end a hidden app at any moment, so text that is still being written is kept too.
     addEventListener("visibilitychange", () => {
         if (!document.hidden) return
-        const text = editor.active as IText | undefined
-        if (text?.isEditing && text.text.trim()) text.exitEditing()
-        if (saving) keepDesign().catch(() => {})
+        flush().catch(() => {})
     })
     loadStoredFonts().catch(() => {})
         .then(() => { if (state.panel === "text") drawPanel(); return listDesigns() }).then(list => { mine = [...mine, ...list.filter(card => !mine.some(m => m.id === card.id))]; refreshMine() }).catch(() => {})
         .then(lastDesign).then(async ({ id, project }) => {
-            if ((project?.objects?.length || (Array.isArray(project?.more) && project.more.length > 0)) && !editor.objects.length) { await openData(project, id ?? newId()); toast(t("restored")) }
+            if ((project?.objects?.length || (Array.isArray(project?.more) && project.more.length > 0)) && !fresh && !generation && editor.history.length < 2 && !editor.objects.length && !editor.title) { await openData(project, id ?? newId(), Boolean(id)); toast(t(hash === "#recovered" ? "recovered" : "restored")) }
+            else if (fresh) toast(t("recoveredFresh"))
         }).catch(() => {}).finally(() => { document.documentElement.dataset.ready = "true" })
-    return { back }
+    return { back, closing }
 }
