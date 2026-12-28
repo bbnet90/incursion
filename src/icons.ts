@@ -83,6 +83,12 @@ import i_align_end_horizontal from "lucide-static/icons/align-end-horizontal.svg
 import i_pentagon from "lucide-static/icons/pentagon.svg"
 import i_clipboard from "lucide-static/icons/clipboard.svg"
 import i_sparkles from "lucide-static/icons/sparkles.svg"
+import i_stamp from "lucide-static/icons/stamp.svg"
+import i_bandage from "lucide-static/icons/bandage.svg"
+import i_wand_sparkles from "lucide-static/icons/wand-sparkles.svg"
+import i_venetian_mask from "lucide-static/icons/venetian-mask.svg"
+import i_crosshair from "lucide-static/icons/crosshair.svg"
+import i_rotate_ccw from "lucide-static/icons/rotate-ccw.svg"
 
 // Lucide icons, ISC licence.
 const ICONS: Record<string, string> = {
@@ -171,6 +177,12 @@ const ICONS: Record<string, string> = {
     "pentagon": i_pentagon,
     "clipboard": i_clipboard,
     "sparkles": i_sparkles,
+    "stamp": i_stamp,
+    "bandage": i_bandage,
+    "wand-sparkles": i_wand_sparkles,
+    "venetian-mask": i_venetian_mask,
+    "crosshair": i_crosshair,
+    "rotate-ccw": i_rotate_ccw,
 }
 
 export const icon = (name: string): string => ICONS[name].replace(/<!--.*?-->/s, "").replace("<svg", '<svg aria-hidden="true"')

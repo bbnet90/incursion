@@ -142,6 +142,22 @@ input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent);
 .look[aria-pressed="true"] { border-color: var(--accent); background: var(--tint); color: var(--accent); font-weight: 700; }
 .look img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 5px; display: block; }
 .look span { overflow: hidden; text-overflow: ellipsis; width: 100%; }
+.bar-slider { display: inline-flex; align-items: center; gap: 6px; padding: 0 6px; font-size: 13px; white-space: nowrap; }
+.bar-slider input[type="range"] { width: 88px; flex: none; }
+.bar-slider output { min-width: 28px; text-align: right; color: var(--soft); font-variant-numeric: tabular-nums; }
+.more-adjust { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
+.more-adjust summary { cursor: pointer; font-weight: 700; font-size: 13px; padding: 4px 0; list-style-position: inside; }
+.curve-wrap { margin: 10px 0 4px; }
+.curve-title { display: block; font-size: 13px; margin-bottom: 6px; }
+.curve-box { position: relative; width: 100%; max-width: 220px; aspect-ratio: 1; margin: 0 auto; border: 1px solid var(--line); border-radius: 8px; background: var(--ground); touch-action: none; }
+.curve-box svg { width: 100%; height: 100%; display: block; }
+.curve-box .grid-line { stroke: var(--line); stroke-width: .7; }
+.curve-box .diag-line { stroke: var(--soft); stroke-width: .7; stroke-dasharray: 2 2; opacity: .55; }
+.curve-box .curve-line { fill: none; stroke: var(--accent); stroke-width: 1.8; }
+.curve-box .curve-end { fill: var(--soft); }
+.curve-pt { position: absolute; width: 22px; height: 22px; padding: 0; border-radius: 50%; transform: translate(-50%, -50%); background: var(--paper); border: 2px solid var(--accent); box-shadow: 0 1px 4px rgba(0, 0, 0, .2); cursor: ns-resize; touch-action: none; }
+.curve-pt::after { content: ""; position: absolute; inset: 4px; border-radius: 50%; background: var(--accent); }
+.curve-pt:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .blend-row { display: grid; gap: 4px; margin: 10px 0 4px; font-size: 13px; }
 .blend-row select { width: 100%; }
 .pair { display: flex; align-items: center; gap: 12px; }
@@ -166,6 +182,7 @@ input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent);
 .choice button small { display: block; color: var(--soft); font-size: 11.5px; line-height: 1.3; }
 .choice button[aria-pressed="true"] { border-color: var(--accent); background: var(--tint); }
 .choice button:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.retouch-choice button { display: flex; align-items: center; gap: 6px; font-size: 12.5px; }
 .keys { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; font-size: 13px; margin: 0; }
 .keys dt { font-weight: 700; }
 .keys dd { margin: 0; color: var(--soft); }

@@ -113,7 +113,45 @@ export function dataURL(blob: Blob): Promise<string> {
 export class Photo extends FabricImage {
     static override type = "Image"
     declare _forSvg?: boolean
+    declare _maskEl?: ImageSource
     declare _preview?: { small: HTMLCanvasElement; out: HTMLCanvasElement; width: number; height: number }
+
+    setMask(el?: ImageSource): void {
+        this._maskEl = el
+        this.dirty = true
+    }
+
+    override needsItsOwnCache(): boolean {
+        return Boolean(this._maskEl) || super.needsItsOwnCache()
+    }
+
+    override _renderFill(ctx: CanvasRenderingContext2D): void {
+        super._renderFill(ctx)
+        const mask = this._maskEl
+        if (!mask) return
+        const orig = this._originalElement
+        const el = this._element
+        if (!el) return
+        const elW = ("naturalWidth" in el ? (el.naturalWidth || el.width) : el.width) || 1
+        const elH = ("naturalHeight" in el ? (el.naturalHeight || el.height) : el.height) || 1
+        const origW = (orig ? ("naturalWidth" in orig ? (orig.naturalWidth || orig.width) : orig.width) : elW / this._filterScalingX) || 1
+        const origH = (orig ? ("naturalHeight" in orig ? (orig.naturalHeight || orig.height) : orig.height) : elH / this._filterScalingY) || 1
+        const maskW = "naturalWidth" in mask ? (mask.naturalWidth || mask.width) : mask.width
+        const maskH = "naturalHeight" in mask ? (mask.naturalHeight || mask.height) : mask.height
+        if (!maskW || !maskH) return
+        const w = this.width, h = this.height
+        const cropX = Math.max(this.cropX, 0), cropY = Math.max(this.cropY, 0)
+        const maxDestW = Math.min(w, elW / this._filterScalingX - cropX)
+        const maxDestH = Math.min(h, elH / this._filterScalingY - cropY)
+        const msx = maskW / origW, msy = maskH / origH
+        const mCropX = Math.min(maskW, cropX * msx), mCropY = Math.min(maskH, cropY * msy)
+        const mSW = Math.min(w * msx, maskW - mCropX), mSH = Math.min(h * msy, maskH - mCropY)
+        if (mSW <= 0 || mSH <= 0 || maxDestW <= 0 || maxDestH <= 0) return
+        ctx.save()
+        ctx.globalCompositeOperation = "destination-in"
+        ctx.drawImage(mask, mCropX, mCropY, mSW, mSH, -w / 2, -h / 2, maxDestW, maxDestH)
+        ctx.restore()
+    }
 
     // Fabric 7.4's _toSVG calls getSrc(true); route only SVG export through getSvgSrc.
     override _toSVG(): string[] {
@@ -133,6 +171,18 @@ export class Photo extends FabricImage {
 
     override getSvgSrc(filtered?: boolean): string {
         const element = filtered ? this._element : this._originalElement
+        if (filtered && element && this._maskEl) {
+            const w = ("naturalWidth" in element ? (element.naturalWidth || element.width) : element.width) || 1
+            const h = ("naturalHeight" in element ? (element.naturalHeight || element.height) : element.height) || 1
+            const c = document.createElement("canvas")
+            c.width = w
+            c.height = h
+            const g = c.getContext("2d")!
+            g.drawImage(element, 0, 0, w, h)
+            g.globalCompositeOperation = "destination-in"
+            g.drawImage(this._maskEl, 0, 0, w, h)
+            return c.toDataURL()
+        }
         if (element) {
             if ("toDataURL" in element) {
                 if (element === this._originalElement && this.assetId) {
@@ -207,6 +257,8 @@ export class Photo extends FabricImage {
 
     override dispose(): void {
         this._preview = undefined
+        // Do not dispose _maskEl here: undo steps and copies may share it.
+        this._maskEl = undefined
         this.removeTexture(`${this.cacheKey}_preview`)
         super.dispose()
     }
@@ -219,19 +271,32 @@ export class Photo extends FabricImage {
         const assetId = typeof raw === "string" ? raw : undefined
         const known = assetId ? lookup?.canvas(assetId) : undefined
         const fallbackSrc = src || (assetId ? lookup?.url(assetId) : undefined) || ""
+        const rawMask: unknown = Object.getOwnPropertyDescriptor(object, "maskId")?.value
+        const maskId = typeof rawMask === "string" ? rawMask : undefined
+        const maskKnown = maskId ? lookup?.canvas(maskId) : undefined
+        const maskSrc = maskId ? lookup?.url(maskId) : undefined
+        const maskPromise: Promise<ImageSource | undefined> = maskKnown
+            ? Promise.resolve(maskKnown)
+            : maskSrc
+                ? util.loadImage(maskSrc, { ...options, crossOrigin }).catch(() => undefined)
+                : Promise.resolve(undefined)
         return Promise.all([
             known ? Promise.resolve<ImageSource>(known) : util.loadImage(fallbackSrc, { ...options, crossOrigin }),
             f && util.enlivenObjects<filters.BaseFilter<string>>(f, options),
             rf ? util.enlivenObjects<filters.Resize>([rf], options) : [],
             util.enlivenObjectEnlivables(object, options),
-        ]).then(([el, filterList = [], [resizeFilter], hydratedProps = {}]) => {
-            return new this(el, {
+            maskPromise,
+        ]).then(([el, filterList = [], [resizeFilter], hydratedProps = {}, maskEl]) => {
+            const photo = new this(el, {
                 ...object,
                 src,
                 filters: filterList,
                 resizeFilter,
                 ...hydratedProps,
             })
+            if (maskEl) photo.setMask(maskEl)
+            else delete photo.maskId // an unknown mask: show the whole photo
+            return photo
         })
     }
 }
