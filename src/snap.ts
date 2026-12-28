@@ -3,6 +3,24 @@
  * and aspect-fit scaling. All exports are pure (inputs are never changed).
  */
 
+type Axis = "x" | "y"
+export interface Rect { left: number; top: number; width: number; height: number }
+interface Size { width: number; height: number }
+interface Pos { left: number; top: number }
+export interface Guide { axis: Axis; pos: number; from: number; to: number }
+interface SnapResult { dx: number; dy: number; guides: Guide[] }
+interface FitResult { width: number; height: number; scale: number }
+interface SnapCandidate {
+  diff: number
+  sourceRank: number
+  movingRank: number
+  targetRank: number
+  offset: number
+  pos: number
+  source: "page" | "other"
+  index: number | null
+}
+
 /**
  * Snap `moving` against `others` and `page` on each axis independently.
  * Compares moving start/centre/end with each other rect's and the page's
@@ -18,7 +36,7 @@
  * @param {number} threshold
  * @returns {{dx:number,dy:number,guides:{axis:string,pos:number,from:number,to:number}[]}}
  */
-export function snapRect(moving, others, page, threshold) {
+export function snapRect(moving: Rect, others: Rect[] | null | undefined, page: Size | null | undefined, threshold: number): SnapResult {
   const x = snapAxis('x', moving, others, page, threshold);
   const y = snapAxis('y', moving, others, page, threshold);
 
@@ -27,7 +45,7 @@ export function snapRect(moving, others, page, threshold) {
   const mx = moving.left + dx;
   const my = moving.top + dy;
 
-  const guides = [];
+  const guides: Guide[] = [];
   if (x) {
     const extent = crossExtent('y', mx, my, moving, x, others, page);
     guides.push({ axis: 'x', pos: x.pos, from: extent.from, to: extent.to });
@@ -44,7 +62,7 @@ export function snapRect(moving, others, page, threshold) {
  * tie-breaks (page first, others in order, moving centre/start/end).
  * Returns {offset, pos, source, index} or null when nothing matches.
  */
-function snapAxis(axis, moving, others, page, threshold) {
+function snapAxis(axis: Axis, moving: Rect, others: Rect[] | null | undefined, page: Size | null | undefined, threshold: number): SnapCandidate | null {
   const isX = axis === 'x';
   const mStart = isX ? moving.left : moving.top;
   const mSize = isX ? moving.width : moving.height;
@@ -54,9 +72,9 @@ function snapAxis(axis, moving, others, page, threshold) {
     { rank: 2, pos: mStart + mSize },     // end
   ];
 
-  let best = null;
+  let best: SnapCandidate | null = null;
 
-  const consider = (target, mPos, sourceRank, movingRank, targetRank, source, index) => {
+  const consider = (target: number, mPos: number, sourceRank: number, movingRank: number, targetRank: number, source: "page" | "other", index: number | null): void => {
     const diff = Math.abs(target - mPos);
     if (diff > threshold) return;
     const cand = {
@@ -92,7 +110,7 @@ function snapAxis(axis, moving, others, page, threshold) {
   return best;
 }
 
-function better(a, b) {
+function better(a: SnapCandidate, b: SnapCandidate): boolean {
   if (a.diff !== b.diff) return a.diff < b.diff;
   if (a.sourceRank !== b.sourceRank) return a.sourceRank < b.sourceRank;
   if (a.movingRank !== b.movingRank) return a.movingRank < b.movingRank;
@@ -103,17 +121,17 @@ function better(a, b) {
  * Extent along `extentAxis` ('x' or 'y') covering the snapped moving rect
  * and the matched rect (page: 0 and its size).
  */
-function crossExtent(extentAxis, mx, my, moving, snap, others, page) {
+function crossExtent(extentAxis: Axis, mx: number, my: number, moving: Rect, snap: SnapCandidate, others: Rect[] | null | undefined, page: Size | null | undefined): { from: number; to: number } {
   const isY = extentAxis === 'y';
   const mStart = isY ? my : mx;
   const mEnd = mStart + (isY ? moving.height : moving.width);
-  let oStart;
-  let oEnd;
+  let oStart: number;
+  let oEnd: number;
   if (snap.source === 'page') {
     oStart = 0;
-    oEnd = isY ? page.height : page.width;
+    oEnd = isY ? page!.height : page!.width;
   } else {
-    const o = others[snap.index];
+    const o = others![snap.index!];
     oStart = isY ? o.top : o.left;
     oEnd = oStart + (isY ? o.height : o.width);
   }
@@ -130,7 +148,7 @@ function crossExtent(extentAxis, mx, my, moving, snap, others, page) {
  * @param {{width:number,height:number}} [page]
  * @returns {{left:number,top:number}[]}
  */
-export function alignRects(rects, mode, page) {
+export function alignRects(rects: Rect[], mode: string, page?: Size | null): Pos[] {
   if (!page && rects.length <= 1) {
     return rects.map(r => ({ left: r.left, top: r.top }));
   }
@@ -157,7 +175,7 @@ export function alignRects(rects, mode, page) {
   });
 }
 
-function boundingBox(rects) {
+function boundingBox(rects: Rect[]): Rect {
   let left = Infinity;
   let top = Infinity;
   let right = -Infinity;
@@ -182,7 +200,7 @@ function boundingBox(rects) {
  * @param {'x'|'y'} axis
  * @returns {{left:number,top:number}[]}
  */
-export function distributeRects(rects, axis) {
+export function distributeRects(rects: Rect[], axis: string): Pos[] {
   const isX = axis === 'x';
   const n = rects.length;
   const result = rects.map(r => ({ left: r.left, top: r.top }));
@@ -218,7 +236,7 @@ export function distributeRects(rects, axis) {
  * @param {number} threshold
  * @returns {number}
  */
-export function snapAngle(angle, step, threshold) {
+export function snapAngle(angle: number, step: number, threshold: number): number {
   let result = angle;
   if (step > 0) {
     const multiple = Math.round(angle / step) * step;
@@ -236,7 +254,7 @@ export function snapAngle(angle, step, threshold) {
  * @param {number} maxH
  * @returns {{width:number,height:number,scale:number}}
  */
-export function fitRect(w, h, maxW, maxH) {
+export function fitRect(w: number, h: number, maxW: number, maxH: number): FitResult {
   let scale = 1;
   if (w > 0) scale = Math.min(scale, maxW / w);
   if (h > 0) scale = Math.min(scale, maxH / h);

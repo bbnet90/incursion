@@ -1,8 +1,10 @@
+import type { XY } from "./types.ts"
+
 /**
  * Shape identifiers in display order.
  * @type {string[]}
  */
-export const SHAPES = [
+export const SHAPES: string[] = [
   'line',
   'curve',
   'oval',
@@ -32,7 +34,7 @@ export const SHAPES = [
  * @param {number} n
  * @returns {string}
  */
-function fmt(n) {
+function fmt(n: number): string {
   if (typeof n !== 'number' || !Number.isFinite(n)) return '0';
   const v = Math.round(n * 100) / 100;
   if (v === 0) return '0';
@@ -54,7 +56,7 @@ function fmt(n) {
  * @param {number} max
  * @returns {number}
  */
-function clamp(v, min, max) {
+function clamp(v: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, v));
 }
 
@@ -65,7 +67,7 @@ function clamp(v, min, max) {
  * @param {number} h
  * @returns {{x:number,y:number}[]}
  */
-function fitPoints(points, w, h) {
+function fitPoints(points: XY[], w: number, h: number): XY[] {
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
@@ -90,8 +92,8 @@ function fitPoints(points, w, h) {
  * @param {number} startAngle
  * @returns {{x:number,y:number}[]}
  */
-function regularPoints(n, startAngle) {
-  const pts = [];
+function regularPoints(n: number, startAngle: number): XY[] {
+  const pts: XY[] = [];
   const step = (Math.PI * 2) / n;
   for (let i = 0; i < n; i++) {
     const a = startAngle + i * step;
@@ -106,8 +108,8 @@ function regularPoints(n, startAngle) {
  * @param {number} innerRatio
  * @returns {{x:number,y:number}[]}
  */
-function starPoints(n, innerRatio) {
-  const pts = [];
+function starPoints(n: number, innerRatio: number): XY[] {
+  const pts: XY[] = [];
   const step = (Math.PI * 2) / n;
   const start = -Math.PI / 2;
   for (let i = 0; i < n; i++) {
@@ -125,7 +127,7 @@ function starPoints(n, innerRatio) {
  * @param {number} H
  * @returns {string}
  */
-function cloudPath(W, H) {
+function cloudPath(W: number, H: number): string {
   const bodyH = H * 0.75;
   const cx = W / 2;
   const cy = bodyH / 2;
@@ -172,7 +174,7 @@ function cloudPath(W, H) {
  * @param {boolean} [closed]
  * @returns {string}
  */
-export function polygonPath(points, closed) {
+export function polygonPath(points: XY[], closed?: boolean): string {
   if (!Array.isArray(points) || points.length < 2) return '';
   let d = `M ${fmt(points[0].x)} ${fmt(points[0].y)}`;
   for (let i = 1; i < points.length; i++) {
@@ -190,7 +192,7 @@ export function polygonPath(points, closed) {
  * @returns {string}
  * @throws {RangeError} When id is unknown.
  */
-export function shapePath(id, w, h) {
+export function shapePath(id: string, w: number, h: number): string {
   const W = Number.isFinite(w) && w >= 1 ? w : 1;
   const H = Number.isFinite(h) && h >= 1 ? h : 1;
 

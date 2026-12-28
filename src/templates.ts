@@ -1,15 +1,17 @@
+import type { Design, ShapeRow, TextRow } from "./types.ts"
+
 // Page sizes and ready designs. A design is plain data: ui.js turns every row into its own object.
 // Positions and sizes are in page pixels; x and y are the top left corner.
-export const SIZES = [
+export const SIZES: [string, number, number][] = [
     ["Instagram post", 1080, 1080], ["Instagram story", 1080, 1920], ["Poster (A4)", 2480, 3508],
     ["Presentation", 1920, 1080], ["Logo", 1000, 1000], ["Business card", 1050, 600]
 ]
 
 // Page shapes, width to height
-export const RATIOS = ["1:1", "4:5", "3:4", "2:3", "9:16", "4:3", "3:2", "16:9"]
+export const RATIOS: string[] = ["1:1", "4:5", "3:4", "2:3", "9:16", "4:3", "3:2", "16:9"]
 
 // "9:16" -> [1080, 1920]: the short side gets the given length. Also reads 9/16, 9x16 and 1,91:1.
-export function ratioSize(words, short = 1080) {
+export function ratioSize(words: string, short: number = 1080): [number, number] | null {
     const match = /^\s*(\d+(?:[.,]\d+)?)\s*[:/x×]\s*(\d+(?:[.,]\d+)?)\s*$/i.exec(words)
     if (!match) return null
     const [w, h] = match.slice(1).map(v => Number(v.replace(",", ".")))
@@ -18,10 +20,10 @@ export function ratioSize(words, short = 1080) {
     return [Math.max(16, Math.round(w * s)), Math.max(16, Math.round(h * s))]
 }
 
-const text = (content, x, y, width, size, fill, font, more = {}) => ({ type: "text", content, x, y, width, size, fill, font, align: "left", ...more })
-const shape = (id, x, y, w, h, fill, more = {}) => ({ type: "shape", id, x, y, w, h, fill, ...more })
+const text = (content: string, x: number, y: number, width: number, size: number, fill: string, font: string, more: Pick<TextRow, "align" | "bold" | "line"> = {}): TextRow => ({ type: "text", content, x, y, width, size, fill, font, align: "left", ...more })
+const shape = (id: string, x: number, y: number, w: number, h: number, fill: string | null, more: Pick<ShapeRow, "stroke" | "strokeWidth" | "angle"> = {}): ShapeRow => ({ type: "shape", id, x, y, w, h, fill, ...more })
 
-export const DESIGNS = [
+export const DESIGNS: Design[] = [
     { name: "Match day", width: 1080, height: 1080, background: "#123c2f", items: [
         shape("oval", 560, 420, 760, 760, "#d9f24b"),
         shape("curve", 640, 470, 420, 640, null, { stroke: "#123c2f", strokeWidth: 16 }),

@@ -15,7 +15,7 @@ Every object can be grabbed and moved at any time. If you prefer to work layer b
 
 ## Install
 
-Fedora with GNOME already has what the window needs (`python3-gobject`, `webkitgtk6.0`, `libadwaita`). To build it you also need Node.js 20 or newer.
+Fedora with GNOME already has what the window needs (`python3-gobject`, `webkitgtk6.0`, `libadwaita`). To build it you also need Node.js 22.18 or newer.
 
 ```sh
 npm install
@@ -44,18 +44,19 @@ It needs your own [OpenRouter](https://openrouter.ai/keys) key, and the app asks
 
 ## Development
 
-`npm run build` puts everything into one HTML file. `npm test` needs that file and the test browser (`npx playwright install firefox`).
+The code is TypeScript. `npm run build` checks the types and puts everything into one HTML file; `npm run check` only checks the types. `npm test` needs that file and the test browser (`npx playwright install firefox`).
 
 | File | What it does |
 |---|---|
-| `src/editor.js` | page, objects, layer mode, undo, saving |
-| `src/tools.js` | drawing tools and crop |
-| `src/ui.js` | buttons and panels |
-| `src/templates.js` | page sizes and ready designs |
-| `src/store.js`, `gradient.js` | My designs, colour blends |
-| `src/ai.js` | instructions for the AI model, checking its answer |
-| `src/i18n.js` | English and Turkish words |
-| `src/shapes.js`, `raster.js`, `snap.js` | shape outlines, paint bucket, alignment maths |
+| `src/editor.ts` | page, objects, layer mode, undo, saving |
+| `src/tools.ts` | drawing tools and crop |
+| `src/ui.ts` | buttons and panels |
+| `src/templates.ts` | page sizes and ready designs |
+| `src/store.ts`, `gradient.ts` | My designs, colour blends |
+| `src/ai.ts` | instructions for the AI model, checking its answer |
+| `src/i18n.ts` | English and Turkish words |
+| `src/shapes.ts`, `raster.ts`, `snap.ts` | shape outlines, paint bucket, alignment maths |
+| `src/types.ts` | the data that several files share: a good place to start reading |
 | `linux/` | the Linux window and installer |
 
 Uses [Fabric.js](https://fabricjs.com) (MIT), [Lucide](https://lucide.dev) icons (ISC) and fonts under the SIL Open Font License.

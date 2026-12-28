@@ -1,8 +1,8 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { SHAPES, shapePath, polygonPath } from "../src/shapes.js"
-import * as R from "../src/raster.js"
-import * as S from "../src/snap.js"
+import { SHAPES, shapePath, polygonPath } from "../src/shapes.ts"
+import * as R from "../src/raster.ts"
+import * as S from "../src/snap.ts"
 
 // Points of a path: arcs contribute their end point only.
 function points(d) {
@@ -112,7 +112,7 @@ test("align, distribute, angle and fit", () => {
 })
 
 test("both languages have the same words", async () => {
-    const { t, setLanguage, words } = await import("../src/i18n.js")
+    const { t, setLanguage, words } = await import("../src/i18n.ts")
     const own = Object.keys(words.en).filter(k => !(k in words.tr))
     assert.deepEqual(own, [])
     setLanguage("tr"); assert.equal(t("saved", "a.png"), "Kaydedildi: a.png")
@@ -120,7 +120,7 @@ test("both languages have the same words", async () => {
 })
 
 test("AI answers are checked before they are used", async () => {
-    const { parseDesign } = await import("../src/ai.js")
+    const { parseDesign } = await import("../src/ai.ts")
     const d = parseDesign('<think>{no}</think>Sure!\n```json\n' + JSON.stringify({
         name: "Badge", width: 99999, height: 600, background: "url(http://x)", items: [
             { type: "shape", id: "oval", x: 0, y: 0, w: 100, h: 100, fill: "#ff0000" },
@@ -138,7 +138,7 @@ test("AI answers are checked before they are used", async () => {
 })
 
 test("page shapes in any form", async () => {
-    const { ratioSize, RATIOS } = await import("../src/templates.js")
+    const { ratioSize, RATIOS } = await import("../src/templates.ts")
     assert.deepEqual(["9:16", "3:4", "16/9", " 1,5 x 1 ", "1:1"].map(r => ratioSize(r)), [[1080, 1920], [1080, 1440], [1920, 1080], [1620, 1080], [1080, 1080]])
     assert.deepEqual(ratioSize("3:4", 600), [600, 800])
     for (const bad of ["", "9", "0:4", "a:b", "1:500", "-3:4"]) assert.equal(ratioSize(bad), null, bad)

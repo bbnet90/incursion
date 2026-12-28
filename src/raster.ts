@@ -1,3 +1,5 @@
+import type { Box } from "./types.ts"
+
 /**
  * Flood fill a 4-connected region of pixels matching the start pixel's colour.
  * @param {Uint8ClampedArray} data RGBA pixel buffer.
@@ -8,7 +10,7 @@
  * @param {number} tol Maximum channel difference (0..255).
  * @returns {Uint8Array} Mask of w*h bytes with 1 for filled pixels.
  */
-export function floodMask(data, w, h, x, y, tol) {
+export function floodMask(data: Uint8ClampedArray, w: number, h: number, x: number, y: number, tol: number): Uint8Array {
   const mask = new Uint8Array(w * h);
   const sx = Math.floor(x);
   const sy = Math.floor(y);
@@ -21,7 +23,7 @@ export function floodMask(data, w, h, x, y, tol) {
   const sa = data[startOff + 3];
   const startZero = sa === 0;
 
-  const matches = (off) => {
+  const matches = (off: number): boolean => {
     const a = data[off + 3];
     if (startZero && a === 0) return true;
     let d = data[off] > sr ? data[off] - sr : sr - data[off];
@@ -36,7 +38,7 @@ export function floodMask(data, w, h, x, y, tol) {
 
   let stack = new Int32Array(1024);
   let sp = 0;
-  const push = (v) => {
+  const push = (v: number): void => {
     if (sp === stack.length) {
       const next = new Int32Array(stack.length * 2);
       next.set(stack);
@@ -94,7 +96,7 @@ export function floodMask(data, w, h, x, y, tol) {
  * @param {number} h Image height.
  * @returns {{x:number,y:number,w:number,h:number}|null} Bounding box or null if empty.
  */
-export function maskBounds(mask, w, h) {
+export function maskBounds(mask: Uint8Array, w: number, h: number): Box | null {
   let minX = w;
   let minY = h;
   let maxX = -1;
@@ -122,7 +124,7 @@ export function maskBounds(mask, w, h) {
  * @param {number} r Dilation radius (integer >= 0).
  * @returns {Uint8Array} New dilated mask.
  */
-export function growMask(mask, w, h, r) {
+export function growMask(mask: Uint8Array, w: number, h: number, r: number): Uint8Array {
   const rr = Math.max(0, Math.floor(r));
   const tmp = new Uint8Array(w * h);
 
@@ -165,7 +167,7 @@ export function growMask(mask, w, h, r) {
  * @param {ArrayLike<number>} rgba Colour [r,g,b,a] for masked pixels.
  * @returns {Uint8ClampedArray} New RGBA image of bounds.w*bounds.h pixels.
  */
-export function maskToImage(mask, w, h, bounds, rgba) {
+export function maskToImage(mask: Uint8Array, w: number, h: number, bounds: Box, rgba: ArrayLike<number>): Uint8ClampedArray<ArrayBuffer> {
   const bw = bounds.w > 0 ? bounds.w : 0;
   const bh = bounds.h > 0 ? bounds.h : 0;
   const out = new Uint8ClampedArray(bw * bh * 4);
@@ -200,7 +202,7 @@ export function maskToImage(mask, w, h, bounds, rgba) {
  * @param {number} h Image height.
  * @returns {{x:number,y:number,w:number,h:number}|null} Bounding box or null if empty.
  */
-export function trimBounds(data, w, h) {
+export function trimBounds(data: Uint8ClampedArray, w: number, h: number): Box | null {
   let minX = w;
   let minY = h;
   let maxX = -1;

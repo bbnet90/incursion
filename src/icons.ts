@@ -79,7 +79,7 @@ import i_clipboard from "lucide-static/icons/clipboard.svg"
 import i_sparkles from "lucide-static/icons/sparkles.svg"
 
 // Lucide icons, ISC licence.
-const ICONS = {
+const ICONS: Record<string, string> = {
     "images": i_images,
     "blend": i_blend,
     "arrow-down": i_arrow_down,
@@ -161,4 +161,4 @@ const ICONS = {
     "sparkles": i_sparkles,
 }
 
-export const icon = name => ICONS[name].replace(/<!--.*?-->/s, "").replace("<svg", '<svg aria-hidden="true"')
+export const icon = (name: string): string => ICONS[name].replace(/<!--.*?-->/s, "").replace("<svg", '<svg aria-hidden="true"')

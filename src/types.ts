@@ -1,0 +1,46 @@
+// Shapes of the data that several files share. Types only: nothing here ends up in the app.
+import type { FabricObject } from "fabric"
+
+export type Direction = "down" | "right" | "down-right" | "up-right"
+export interface Blend { from: string; to: string; direction: Direction }
+export type Background = string | Blend | null
+
+export interface Page { width: number; height: number; background: Background; grid: boolean }
+export interface XY { x: number; y: number }
+export interface Box extends XY { w: number; h: number }
+
+/** One object as it is written to a project file. */
+export interface ObjectData { type?: string; assetId?: string; src?: string; fontFamily?: string; objects?: ObjectData[]; [key: string]: unknown }
+export interface State { page: Page; objects: ObjectData[] }
+export interface Project extends State { app: string; format: number; title: string; assets: Record<string, string> }
+
+/** One line of a ready design or of an AI design. */
+export interface TextRow { type: "text"; content: string; x: number; y: number; width: number; h?: number; size?: number; fill: string; font: string; align?: string; bold?: boolean; line?: number }
+export interface ShapeRow { type: "shape"; id: string; x: number; y: number; w: number; h: number; fill?: string | null; stroke?: string | null; strokeWidth?: number; angle?: number }
+export type Row = TextRow | ShapeRow
+export interface Design { name: string; width: number; height: number; background: string | null; items: Row[] }
+export interface Made { id: string; prompt: string; design: Design }
+
+/** A design in the My designs list. */
+export interface Card { id: string; title: string; width: number; height: number; time: number; picture: string }
+
+export type ToolName = "select" | "lasso" | "erase" | "fill" | "pick" | "text" | "pan" | "zoom" | "draw" | "shape" | "polygon"
+export interface ToolOptions {
+    brush: string; size: number; color1: string; color2: string; opacity: number
+    shape: string; outline: boolean; fill: boolean; tolerance: number; eraseAll: boolean
+}
+
+export type AnyObject = FabricObject
+
+// Our own fields on Fabric's objects
+declare module "fabric" {
+    interface FabricObject {
+        uid?: string
+        name?: string
+        kind?: string
+        shapeId?: string
+        assetId?: string
+        userLocked?: boolean
+        radius?: number
+    }
+}

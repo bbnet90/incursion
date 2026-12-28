@@ -1,10 +1,19 @@
 // Small designs made by an AI model through OpenRouter. Used only after the user has pasted a key.
 // The model answers with plain data. Everything in it is checked here before it becomes an object.
-import { FONTS } from "./fonts.js"
-import { SHAPES } from "./shapes.js"
+import { FONTS } from "./fonts.ts"
+import { SHAPES } from "./shapes.ts"
+import type { Design, Row } from "./types.ts"
+
+interface RawRow {
+    type?: unknown; content?: unknown; id?: unknown; x?: unknown; y?: unknown; w?: unknown; h?: unknown
+    fill?: unknown; stroke?: unknown; strokeWidth?: unknown; angle?: unknown; font?: unknown; align?: unknown; bold?: unknown
+}
+interface RawDesign { name?: unknown; width?: unknown; height?: unknown; background?: unknown; items?: unknown }
+interface ApiResponse { error?: { code?: unknown }; choices?: { message?: { content?: unknown } }[] }
+interface AskOptions { key: string; model: string; prompt: string; signal?: AbortSignal }
 
 export const AI_URL = "https://openrouter.ai/api/v1/chat/completions"
-export const AI_MODELS = [
+export const AI_MODELS: [string, string][] = [
     ["nvidia/nemotron-3.5-super-vl:free", "Nemotron 3.5 Super"],
     ["nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", "Nemotron 3 Nano Omni"]
 ]
@@ -44,17 +53,17 @@ Rules:
 An example of a good answer to "poster for a lemonade stand" (do not copy its colours or layout):
 ${JSON.stringify(EXAMPLE)}`
 
-const number = (v, min, max, fallback) => Number.isFinite(Number(v)) && v !== null && v !== "" ? Math.min(max, Math.max(min, Number(v))) : fallback
-const color = v => typeof v === "string" && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(v.trim()) ? v.trim() : null
+const number = (v: unknown, min: number, max: number, fallback: number): number => Number.isFinite(Number(v)) && v !== null && v !== "" ? Math.min(max, Math.max(min, Number(v))) : fallback
+const color = (v: unknown): string | null => typeof v === "string" && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(v.trim()) ? v.trim() : null
 
-export function parseDesign(answer) {
+export function parseDesign(answer: unknown): Design {
     const text = String(answer ?? "").replace(/<think>[\s\S]*?<\/think>/g, "")
-    let raw
+    let raw: RawDesign | null
     try { raw = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)) } catch { throw new Error("answer") }
     if (!raw || !Array.isArray(raw.items)) throw new Error("answer")
     const width = Math.round(number(raw.width, 200, 1200, 1000)), height = Math.round(number(raw.height, 200, 1200, 1000))
-    const items = []
-    for (const row of raw.items.slice(0, MAX_ITEMS)) {
+    const items: Row[] = []
+    for (const row of raw.items.slice(0, MAX_ITEMS) as (RawRow | null)[]) {
         if (!row || typeof row !== "object") continue
         const box = { x: number(row.x, -width, width * 2, 0), y: number(row.y, -height, height * 2, 0), w: number(row.w, 0, width * 2, 0), h: number(row.h, 0, height * 2, 0) }
         if (row.type === "text" && typeof row.content === "string" && row.content.trim()) {
@@ -62,16 +71,16 @@ export function parseDesign(answer) {
             items.push({
                 type: "text", content: row.content.replaceAll("\\n", "\n").trim().slice(0, 400), x: box.x, y: box.y, width: box.w, h: box.h,
                 fill: color(row.fill) ?? "#1b1830", font: FONTS.find(f => f[0] === row.font)?.[0] ?? "Poppins",
-                align: ["left", "center", "right"].includes(row.align) ? row.align : "left", bold: row.bold === true
+                align: ["left", "center", "right"].includes(row.align as string) ? row.align as string : "left", bold: row.bold === true
             })
-        } else if (row.type === "shape" && SHAPES.includes(row.id)) {
+        } else if (row.type === "shape" && SHAPES.includes(row.id as string)) {
             const open = row.id === "line" || row.id === "curve"
             if (Math.max(box.w, box.h) < 1) continue
             let fill = open ? null : color(row.fill), stroke = color(row.stroke), strokeWidth = number(row.strokeWidth, 0, 200, 0)
             if (open) { stroke ??= color(row.fill) ?? "#1b1830"; strokeWidth ||= 6 }
             if (!strokeWidth) stroke = null
             if (!fill && !stroke) continue
-            items.push({ type: "shape", id: row.id, x: box.x, y: box.y, w: Math.max(1, box.w), h: Math.max(1, box.h), fill, stroke, strokeWidth, angle: number(row.angle, -360, 360, 0) })
+            items.push({ type: "shape", id: row.id as string, x: box.x, y: box.y, w: Math.max(1, box.w), h: Math.max(1, box.h), fill, stroke, strokeWidth, angle: number(row.angle, -360, 360, 0) })
         }
     }
     if (!items.length) throw new Error("answer")
@@ -79,8 +88,8 @@ export function parseDesign(answer) {
 }
 
 // Errors carry a short code as their message: key, credit, busy, offline, answer.
-export async function askDesign({ key, model, prompt, signal }) {
-    let response
+export async function askDesign({ key, model, prompt, signal }: AskOptions): Promise<Design> {
+    let response: Response
     try {
         response = await fetch(AI_URL, {
             method: "POST", signal, referrerPolicy: "no-referrer",
@@ -91,7 +100,7 @@ export async function askDesign({ key, model, prompt, signal }) {
         if (signal?.aborted) throw error
         throw new Error("offline")
     }
-    const data = await response.json().catch(() => null)
+    const data = await response.json().catch(() => null) as ApiResponse | null
     const status = response.ok ? data?.error?.code : response.status
     if (status === 401 || status === 403) throw new Error("key")
     if (status === 402) throw new Error("credit")

@@ -1,5 +1,8 @@
 // All words on the screen. English first; other languages fall back to it.
-const en = {
+type Dict = Record<string, string | string[][]>
+type Lang = "en" | "tr"
+
+const en: Dict = {
     mine: "My designs", newDesign: "New design", mineNone: "Your designs will be kept here by themselves.", openNow: "Open now", sureDelete: "Delete?", mineFailed: "This design could not be opened.",
     mineStays: "They are kept only on this device, inside this app. To move one or keep a copy, use Save project.", keptDesign: "Your earlier design is in My designs.",
     gradient: "Colour blend", oneColor: "One colour", "to-down": "Down", "to-right": "To the right", "to-down-right": "Down to the right", "to-up-right": "Up to the right",
@@ -68,7 +71,7 @@ const en = {
         ["Ctrl + G", "Group"], ["Ctrl + S", "Save project"], ["Delete", "Delete"], ["Arrows", "Move a little (Shift: more)"], ["Shift while drawing", "Square or circle"], ["Alt while moving", "No snapping"], ["Esc", "Cancel"]]
 }
 
-const tr = {
+const tr: Dict = {
     mine: "Tasarımlarım", newDesign: "Yeni tasarım", mineNone: "Tasarımların burada kendiliğinden saklanır.", openNow: "Şu an açık", sureDelete: "Silinsin mi?", mineFailed: "Bu tasarım açılamadı.",
     mineStays: "Yalnızca bu cihazda, bu uygulamanın içinde saklanır. Taşımak ya da yedeklemek için Projeyi kaydet düğmesini kullan.", keptDesign: "Önceki tasarımın Tasarımlarım bölümünde.",
     gradient: "Renk geçişi", oneColor: "Tek renk", "to-down": "Aşağı doğru", "to-right": "Sağa doğru", "to-down-right": "Sağ alta doğru", "to-up-right": "Sağ üste doğru",
@@ -129,12 +132,14 @@ const tr = {
         ["Ctrl + G", "Grupla"], ["Ctrl + S", "Projeyi kaydet"], ["Delete", "Sil"], ["Oklar", "Biraz kaydır (Shift: daha çok)"], ["Çizerken Shift", "Kare ya da daire"], ["Taşırken Alt", "Hizalama kapalı"], ["Esc", "Vazgeç"]]
 }
 
-export const words = { en, tr }
-let current = "en"
+export const words: Record<Lang, Dict> = { en, tr }
+let current: Lang = "en"
 
-export const language = () => current
-export function setLanguage(code) { if (words[code]) current = code }
-export function t(key, ...values) {
+export const language = (): Lang => current
+export function setLanguage(code?: string | null): void { if (words[code as Lang]) current = code as Lang }
+export function t(key: "keys"): string[][]
+export function t(key: string, ...values: string[]): string
+export function t(key: string, ...values: string[]): string | string[][] {
     const text = words[current][key] ?? en[key] ?? key
     return typeof text === "string" ? text.replace(/\{(\d)\}/g, (_, i) => values[i] ?? "") : text
 }

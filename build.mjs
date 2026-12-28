@@ -1,7 +1,7 @@
 // Puts everything in one file: dist/tasarim-atolyesi.html
 import { build } from "esbuild"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
-import { FONTS } from "./src/fonts.js"
+import { FONTS } from "./src/fonts.ts"
 
 const RANGES = {
     latin: "U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD",
@@ -14,7 +14,7 @@ for (const [family, bold] of FONTS) for (const weight of bold ? [400, 700] : [40
     fonts += `@font-face{font-family:"${family}";font-weight:${weight};font-display:block;src:url(data:font/woff2;base64,${data.toString("base64")}) format("woff2");unicode-range:${range}}\n`
 }
 const { outputFiles } = await build({
-    entryPoints: ["src/main.js"], bundle: true, minify: true, write: false, format: "iife", target: "es2022",
+    entryPoints: ["src/main.ts"], bundle: true, minify: true, write: false, format: "iife", target: "es2022",
     loader: { ".svg": "text" }, legalComments: "inline", define: { VERSION: JSON.stringify(JSON.parse(await readFile("package.json", "utf8")).version) }
 })
 const page = await readFile("src/index.html", "utf8"), css = await readFile("src/style.css", "utf8")

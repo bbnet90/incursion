@@ -2,8 +2,25 @@
 import {
     ActiveSelection, Canvas, FabricImage, FabricObject, Group, IText, Path, Point, Textbox, filters, util
 } from "fabric"
-import { pageSVG, paintPage, safeBackground } from "./gradient.js"
-import { alignRects, distributeRects, snapAngle, snapRect } from "./snap.js"
+import type { TMat2D } from "fabric"
+import type { Background, ObjectData, Page, Project, State, XY } from "./types.ts"
+import type { Guide, Rect } from "./snap.ts"
+import { pageSVG, paintPage, safeBackground } from "./gradient.ts"
+import { alignRects, distributeRects, snapAngle, snapRect } from "./snap.ts"
+
+interface DragTransform {
+    actionPerformed?: boolean
+    target: FabricObject
+    original: { left: number; top: number; scaleX: number; scaleY: number; skewX: number; skewY: number; angle: number; flipX: boolean; flipY: boolean }
+    width?: number
+}
+interface CanvasInternals {
+    _currentTransform: DragTransform | null
+    _groupSelector: unknown
+    textEditingManager: { unregister(target: FabricObject): void }
+    requestRenderAll(): void
+}
+interface PinchStart { view: TMat2D; middle: XY }
 
 Object.assign(FabricObject.ownDefaults, {
     originX: "left", originY: "top", cornerStyle: "circle", cornerSize: 12, touchCornerSize: 28,
@@ -16,18 +33,18 @@ const EXTRA = ["uid", "name", "kind", "shapeId", "assetId", "userLocked", "radiu
 FabricObject.customProperties = EXTRA
 
 const MAX_HISTORY = 80
-const clampZoom = zoom => Math.min(16, Math.max(.03, zoom))
+const clampZoom = (zoom: number): number => Math.min(16, Math.max(.03, zoom))
 let counter = 0
-export const newId = () => Date.now().toString(36) + (counter++).toString(36)
+export const newId = (): string => Date.now().toString(36) + (counter++).toString(36)
 
-export function canvasOf(width, height) {
+export function canvasOf(width: number, height: number): HTMLCanvasElement {
     const el = document.createElement("canvas")
     el.width = Math.max(1, Math.round(width))
     el.height = Math.max(1, Math.round(height))
     return el
 }
 
-export function loadImage(src) {
+export function loadImage(src: string): Promise<HTMLImageElement> {
     return new Promise((resolve, reject) => {
         const image = new Image()
         image.onload = () => resolve(image)
@@ -37,7 +54,13 @@ export function loadImage(src) {
 }
 
 class PageCanvas extends Canvas {
-    _renderBackground(ctx) {
+    declare page: Page
+    declare workspaceColor: string
+    declare checker?: HTMLCanvasElement
+    /** Set while a picture of the page is made. */
+    declare exporting?: { transparent?: boolean } | null
+
+    _renderBackground(ctx: CanvasRenderingContext2D): void {
         const { page, exporting } = this
         if (exporting) {
             if (page.background && !exporting.transparent) this.#fill(ctx, page.background)
@@ -53,7 +76,7 @@ class PageCanvas extends Canvas {
         if (!page.background) this.#checkers(ctx, v)
     }
 
-    #fill(ctx, color) {
+    #fill(ctx: CanvasRenderingContext2D, color: Background): void {
         ctx.save()
         ctx.transform(...this.viewportTransform)
         paintPage(ctx, color, this.page.width, this.page.height)
@@ -61,22 +84,22 @@ class PageCanvas extends Canvas {
     }
 
     // The usual grey squares: this part will be see-through in a PNG.
-    #checkers(ctx, v) {
+    #checkers(ctx: CanvasRenderingContext2D, v: TMat2D): void {
         if (!this.checker) {
-            const c = canvasOf(20, 20), g = c.getContext("2d")
+            const c = canvasOf(20, 20), g = c.getContext("2d")!
             g.fillStyle = "#fff"; g.fillRect(0, 0, 20, 20)
             g.fillStyle = "#e3e2ea"; g.fillRect(0, 0, 10, 10); g.fillRect(10, 10, 10, 10)
             this.checker = c
         }
         ctx.save()
         ctx.translate(v[4], v[5])
-        ctx.fillStyle = ctx.createPattern(this.checker, "repeat")
+        ctx.fillStyle = ctx.createPattern(this.checker, "repeat")!
         ctx.fillRect(0, 0, this.page.width * v[0], this.page.height * v[3])
         ctx.restore()
     }
 
     // Objects hanging over the edge stay visible but faded: they are cut off in the download.
-    _renderOverlay(ctx) {
+    _renderOverlay(ctx: CanvasRenderingContext2D): void {
         if (this.exporting) return
         const v = this.viewportTransform, { width, height, grid } = this.page
         const x = v[4], y = v[5], w = width * v[0], h = height * v[3]
@@ -102,8 +125,30 @@ class PageCanvas extends Canvas {
     }
 }
 
+export type { PageCanvas }
+export interface Adjustments { brightness: number; contrast: number; saturation: number; blur: number; grayscale: boolean }
+
 export class Editor extends EventTarget {
-    constructor(element, holder) {
+    declare holder: HTMLElement
+    declare canvas: PageCanvas
+    declare page: Page
+    declare assets: Map<string, string>
+    declare title?: string
+    declare layerMode: boolean
+    declare layerId: string | null
+    declare snapping: boolean
+    declare interactive: boolean
+    declare ownView?: boolean
+    declare restoring?: boolean
+    declare history: State[]
+    declare cursor: number
+    declare busy: Promise<void>
+    declare guides: Guide[]
+    declare timer: ReturnType<typeof setTimeout> | null | undefined
+    declare clipboard?: ObjectData[]
+    declare pasteOffset: number
+
+    constructor(element: HTMLCanvasElement, holder: HTMLElement) {
         super()
         this.holder = holder
         this.canvas = new PageCanvas(element, {
@@ -127,19 +172,19 @@ export class Editor extends EventTarget {
         this.commit()
     }
 
-    emit(type, detail) { this.dispatchEvent(new CustomEvent(type, { detail })) }
+    emit(type: string, detail?: unknown): void { this.dispatchEvent(new CustomEvent(type, { detail })) }
 
-    get objects() { return this.canvas.getObjects() }
-    get selected() { return this.canvas.getActiveObjects() }
-    get active() { return this.canvas.getActiveObject() }
-    get zoom() { return this.canvas.getZoom() }
-    byId(uid) { return this.objects.find(o => o.uid === uid) }
+    get objects(): FabricObject[] { return this.canvas.getObjects() }
+    get selected(): FabricObject[] { return this.canvas.getActiveObjects() }
+    get active(): FabricObject | undefined { return this.canvas.getActiveObject() }
+    get zoom(): number { return this.canvas.getZoom() }
+    byId(uid: string | null | undefined): FabricObject | undefined { return this.objects.find(o => o.uid === uid) }
 
-    #events() {
+    #events(): void {
         const c = this.canvas
-        for (const type of ["selection:created", "selection:updated", "selection:cleared"]) {
+        for (const type of ["selection:created", "selection:updated", "selection:cleared"] as const) {
             c.on(type, () => {
-                if (this.layerMode && this.selected.length === 1) this.layerId = this.selected[0].uid
+                if (this.layerMode && this.selected.length === 1) this.layerId = this.selected[0].uid!
                 this.emit("selection")
             })
         }
@@ -165,7 +210,7 @@ export class Editor extends EventTarget {
     }
 
     // A resized text box keeps its letters sharp and its font size readable in the bar.
-    #normalise(target) {
+    #normalise(target: FabricObject): void {
         for (const o of target instanceof ActiveSelection ? [] : [target]) {
             if (!(o instanceof IText) || o.isEditing) continue
             const s = o.scaleY
@@ -177,7 +222,7 @@ export class Editor extends EventTarget {
     }
 
     // ---- view ----
-    resize() {
+    resize(): void {
         const { clientWidth, clientHeight } = this.holder
         const c = this.canvas, v = c.viewportTransform, z = v[0]
         const middle = [(c.width / 2 - v[4]) / z, (c.height / 2 - v[5]) / z]
@@ -187,20 +232,20 @@ export class Editor extends EventTarget {
         this.#setView(z, c.width / 2 - middle[0] * z, c.height / 2 - middle[1] * z)
     }
 
-    #setView(zoom, x, y) {
+    #setView(zoom: number, x: number, y: number): void {
         this.canvas.setViewportTransform([zoom, 0, 0, zoom, x, y])
         this.emit("view")
         this.canvas.requestRenderAll()
     }
 
-    fit() {
+    fit(): void {
         this.ownView = false
         const c = this.canvas, pad = Math.min(18, c.width * .025)
         const z = Math.min((c.width - pad * 2) / this.page.width, (c.height - pad * 2) / this.page.height)
         this.#setView(z, (c.width - this.page.width * z) / 2, (c.height - this.page.height * z) / 2)
     }
 
-    zoomTo(zoom, point = new Point(this.canvas.width / 2, this.canvas.height / 2)) {
+    zoomTo(zoom: number, point: XY = new Point(this.canvas.width / 2, this.canvas.height / 2)): void {
         this.ownView = true
         this.canvas.zoomToPoint(new Point(point.x, point.y), clampZoom(zoom))
         this.emit("view")
@@ -208,15 +253,15 @@ export class Editor extends EventTarget {
     }
 
     // Two fingers: what was between them stays between them. `start` is the view and the middle when they came down.
-    pinch(start, middle, factor) {
+    pinch(start: PinchStart, middle: XY, factor: number): void {
         const [z] = start.view, zoom = clampZoom(z * factor)
         this.ownView = true
         this.#setView(zoom, middle.x - (start.middle.x - start.view[4]) / z * zoom, middle.y - (start.middle.y - start.view[5]) / z * zoom)
     }
 
     // The first finger of a pinch may have moved or resized something already: put it back.
-    cancelDrag() {
-        const c = this.canvas, drag = c._currentTransform
+    cancelDrag(): void {
+        const c = this.canvas as unknown as CanvasInternals, drag = c._currentTransform
         c._currentTransform = null
         c._groupSelector = null
         this.guides = []
@@ -227,34 +272,34 @@ export class Editor extends EventTarget {
             target.isMoving = false
             target.setCoords()
         }
-        if (this.active?.isEditing) c.textEditingManager.unregister(this.active)
+        if ((this.active as IText | undefined)?.isEditing) c.textEditingManager.unregister(this.active!)
         c.requestRenderAll()
     }
 
-    panBy(dx, dy, factor = 1) {
+    panBy(dx: number, dy: number, factor = 1): void {
         this.ownView = true
         this.canvas.relativePan(new Point(dx * factor, dy * factor))
         this.emit("view")
     }
 
     // ---- objects ----
-    prepare(object, props = {}) {
+    prepare<T extends FabricObject>(object: T, props: Record<string, unknown> = {}): T {
         object.set({ uid: newId(), ...props })
         this.applyLock(object)
         return object
     }
 
-    add(object, { select = true, commit = true } = {}) {
+    add<T extends FabricObject>(object: T, { select = true, commit = true } = {}): T {
         if (!object.uid) this.prepare(object)
         this.canvas.add(object)
-        if (this.layerMode) { this.layerId = object.uid; this.refreshLocks() }
+        if (this.layerMode) { this.layerId = object.uid!; this.refreshLocks() }
         if (select && this.interactive) this.canvas.setActiveObject(object)
         this.canvas.requestRenderAll()
         if (commit) this.commit()
         return object
     }
 
-    centre(object) {
+    centre<T extends FabricObject>(object: T): T {
         object.setCoords()
         const r = object.getBoundingRect()
         object.set({
@@ -265,23 +310,23 @@ export class Editor extends EventTarget {
         return object
     }
 
-    text(content, props = {}) {
+    text(content: string, props: Record<string, unknown> = {}): Textbox {
         const { width, ...rest } = props
         return new Textbox(content, {
             fontFamily: "Inter, 'Noto Sans', Arial, sans-serif", fontSize: this.page.width * .05, fill: "#1b1830",
-            width: width ?? this.page.width * .6, kind: "text", textAlign: "center", lineHeight: 1.1,
+            width: (width as number | undefined) ?? this.page.width * .6, kind: "text", textAlign: "center", lineHeight: 1.1,
             splitByGrapheme: false, ...rest
         })
     }
 
-    keepAsset(src) {
+    keepAsset(src: string): string {
         for (const [id, value] of this.assets) if (value === src) return id
         const id = newId()
         this.assets.set(id, src)
         return id
     }
 
-    async image(src, props = {}) {
+    async image(src: string, props: Record<string, unknown> = {}): Promise<FabricImage> {
         const element = await loadImage(src)
         // An SVG without a size reports 0 in some browsers.
         const width = element.naturalWidth || 512, height = element.naturalHeight || 512
@@ -290,9 +335,9 @@ export class Editor extends EventTarget {
     }
 
     // Puts a drawn canvas on the page as one object, at its original resolution.
-    async imageFromCanvas(el, props) { return this.image(el.toDataURL("image/png"), props) }
+    async imageFromCanvas(el: HTMLCanvasElement, props?: Record<string, unknown>): Promise<FabricImage> { return this.image(el.toDataURL("image/png"), props) }
 
-    replace(old, next, { select = true } = {}) {
+    replace(old: FabricObject, next: FabricObject, { select = true } = {}): void {
         const index = this.objects.indexOf(old)
         next.set({ uid: old.uid, name: old.name, userLocked: old.userLocked })
         this.canvas.remove(old)
@@ -303,14 +348,14 @@ export class Editor extends EventTarget {
     }
 
     // ---- layer mode and locks ----
-    applyLock(object) {
+    applyLock(object: FabricObject): void {
         const chosen = !this.layerMode || object.uid === this.layerId
         const free = this.interactive && chosen && !object.userLocked && object.visible !== false
         object.set({ selectable: free, evented: free })
         object.hoverCursor = free ? "move" : "default"
     }
 
-    refreshLocks() {
+    refreshLocks(): void {
         this.objects.forEach(o => this.applyLock(o))
         const keep = this.selected.filter(o => o.selectable)
         if (keep.length !== this.selected.length) this.select(keep)
@@ -319,21 +364,21 @@ export class Editor extends EventTarget {
         this.emit("layers")
     }
 
-    setInteractive(on) {
+    setInteractive(on: boolean): void {
         if (!on) this.canvas.discardActiveObject()
         this.interactive = on
         this.canvas.skipTargetFind = !on
         this.refreshLocks()
     }
 
-    setLayerMode(on) {
+    setLayerMode(on: boolean): void {
         this.layerMode = on
         if (on) this.layerId = (this.selected[0] ?? this.byId(this.layerId) ?? this.objects.at(-1))?.uid ?? null
         this.refreshLocks()
-        if (on && this.layerId && this.interactive) this.select([this.byId(this.layerId)].filter(o => o?.selectable))
+        if (on && this.layerId && this.interactive) this.select([this.byId(this.layerId)].filter((o): o is FabricObject => o?.selectable as boolean))
     }
 
-    chooseLayer(uid) {
+    chooseLayer(uid: string): void {
         const object = this.byId(uid)
         if (!object) return
         this.layerId = uid
@@ -343,11 +388,11 @@ export class Editor extends EventTarget {
     }
 
     // Objects a pixel tool may touch: all of them, or the chosen one in layer mode.
-    editable() {
+    editable(): FabricObject[] {
         return this.objects.filter(o => o.visible !== false && !o.userLocked && (!this.layerMode || o.uid === this.layerId))
     }
 
-    select(objects) {
+    select(objects: FabricObject[]): void {
         this.canvas.discardActiveObject()
         if (objects.length === 1) this.canvas.setActiveObject(objects[0])
         else if (objects.length > 1) this.canvas.setActiveObject(new ActiveSelection(objects, { canvas: this.canvas }))
@@ -355,7 +400,7 @@ export class Editor extends EventTarget {
         this.emit("selection")
     }
 
-    toggle(uid, field) {
+    toggle(uid: string, field: string): void {
         const o = this.byId(uid)
         if (!o) return
         if (field === "visible") o.set("visible", o.visible === false)
@@ -365,9 +410,9 @@ export class Editor extends EventTarget {
     }
 
     // ---- changing the selection ----
-    update(props) {
+    update(props: Record<string, unknown>): void {
         for (const o of this.selected) {
-            const own = { ...props }
+            const own: Record<string, unknown> = { ...props }
             if (!(o instanceof IText)) for (const k of ["fontFamily", "fontSize", "fontWeight", "fontStyle", "underline", "linethrough", "textAlign", "lineHeight", "charSpacing"]) delete own[k]
             // While some letters are marked, style only those.
             if (o instanceof IText && o.isEditing && o.selectionStart !== o.selectionEnd && !("textAlign" in own) && !("lineHeight" in own)) o.setSelectionStyles(own)
@@ -381,8 +426,8 @@ export class Editor extends EventTarget {
         this.commitSoon()
     }
 
-    remove() {
-        if (this.active?.isEditing) return
+    remove(): void {
+        if ((this.active as IText | undefined)?.isEditing) return
         const gone = this.selected
         if (!gone.length) return
         this.canvas.discardActiveObject()
@@ -393,14 +438,14 @@ export class Editor extends EventTarget {
     }
 
     // In layer mode one existing layer is always the chosen one.
-    #keepLayer() {
+    #keepLayer(): void {
         if (this.byId(this.layerId)) return
         this.layerId = this.objects.at(-1)?.uid ?? null
         this.refreshLocks()
     }
 
     // Objects in a multi-selection have positions relative to it: leave it first.
-    #loose(action) {
+    #loose<T>(action: (picked: FabricObject[]) => T): [FabricObject[], T] {
         const picked = this.selected
         this.canvas.discardActiveObject()
         const result = action(picked)
@@ -408,7 +453,7 @@ export class Editor extends EventTarget {
         return [picked, result]
     }
 
-    async copy() {
+    async copy(): Promise<void> {
         if (!this.selected.length) return
         const [picked] = this.#loose(() => {})
         this.clipboard = this.objects.filter(o => picked.includes(o)).map(o => this.pack(o))
@@ -416,13 +461,13 @@ export class Editor extends EventTarget {
         this.select(picked)
     }
 
-    async paste() {
+    async paste(): Promise<void> {
         if (!this.clipboard?.length) return
         this.pasteOffset += Math.round(this.page.width * .02)
         const fresh = await this.unpack(this.clipboard)
         for (const o of fresh) {
             o.set({ uid: newId(), left: o.left + this.pasteOffset, top: o.top + this.pasteOffset, userLocked: false })
-            if (this.layerMode) this.layerId = o.uid
+            if (this.layerMode) this.layerId = o.uid!
             this.canvas.add(o)
         }
         this.refreshLocks()
@@ -430,14 +475,14 @@ export class Editor extends EventTarget {
         this.commit()
     }
 
-    async duplicate() {
+    async duplicate(): Promise<void> {
         const saved = this.clipboard
         await this.copy()
         await this.paste()
         this.clipboard = saved
     }
 
-    order(where) {
+    order(where: string): void {
         const [picked] = this.#loose(list => {
             const sorted = this.objects.filter(o => list.includes(o))
             if (where === "front") sorted.forEach(o => this.canvas.bringObjectToFront(o))
@@ -449,7 +494,7 @@ export class Editor extends EventTarget {
         this.commit()
     }
 
-    moveTo(uid, index) {
+    moveTo(uid: string, index: number): void {
         const o = this.byId(uid)
         if (!o) return
         this.canvas.moveObjectTo(o, index)
@@ -457,12 +502,12 @@ export class Editor extends EventTarget {
         this.commit()
     }
 
-    #rect(o) {
+    #rect(o: FabricObject): Rect {
         const { left, top, width, height } = o.getBoundingRect()
         return { left, top, width, height }
     }
 
-    #place(change) {
+    #place(change: (rects: Rect[]) => { left: number; top: number }[]): void {
         const [picked] = this.#loose(list => {
             const rects = list.map(o => (o.setCoords(), this.#rect(o)))
             change(rects).forEach((p, i) => list[i].set({
@@ -473,19 +518,19 @@ export class Editor extends EventTarget {
         this.commit()
     }
 
-    align(mode) { this.#place(r => alignRects(r, mode, r.length === 1 ? this.page : undefined)) }
-    distribute(axis) { this.#place(r => distributeRects(r, axis)) }
+    align(mode: string): void { this.#place(r => alignRects(r, mode, r.length === 1 ? this.page : undefined)) }
+    distribute(axis: string): void { this.#place(r => distributeRects(r, axis)) }
 
-    nudge(dx, dy) {
+    nudge(dx: number, dy: number): void {
         const o = this.active
-        if (!o || o.isEditing) return
+        if (!o || (o as IText).isEditing) return
         o.set({ left: o.left + dx, top: o.top + dy })
         o.setCoords()
         this.canvas.requestRenderAll()
         this.commitSoon()
     }
 
-    flip(axis) {
+    flip(axis: string): void {
         const o = this.active
         if (!o) return
         o.set(axis === "x" ? { flipX: !o.flipX } : { flipY: !o.flipY })
@@ -493,7 +538,7 @@ export class Editor extends EventTarget {
         this.commit()
     }
 
-    rotateBy(degrees) {
+    rotateBy(degrees: number): void {
         const o = this.active
         if (!o) return
         o.rotate((o.angle + degrees + 360) % 360)
@@ -502,13 +547,13 @@ export class Editor extends EventTarget {
         this.commit()
     }
 
-    group() {
+    group(): void {
         if (this.selected.length < 2) return
         const [, group] = this.#loose(list => {
             const sorted = this.objects.filter(o => list.includes(o))
-            const index = this.objects.indexOf(sorted.at(-1)) - sorted.length + 1
+            const index = this.objects.indexOf(sorted.at(-1)!) - sorted.length + 1
             this.canvas.remove(...sorted)
-            const g = this.prepare(new Group(sorted, { kind: "group" }))
+            const g = this.prepare(new Group(sorted, { kind: "group" } as object))
             this.canvas.insertAt(index, g)
             return g
         })
@@ -516,7 +561,7 @@ export class Editor extends EventTarget {
         this.commit()
     }
 
-    ungroup() {
+    ungroup(): void {
         const group = this.active
         if (!(group instanceof Group) || group instanceof ActiveSelection) return
         const index = this.objects.indexOf(group)
@@ -529,7 +574,7 @@ export class Editor extends EventTarget {
     }
 
     // ---- photo ----
-    adjust(values) {
+    adjust(values: Partial<Adjustments>): void {
         const o = this.active
         if (!(o instanceof FabricImage)) return
         const now = { ...this.adjustments(o), ...values }
@@ -539,23 +584,23 @@ export class Editor extends EventTarget {
             now.saturation && new filters.Saturation({ saturation: now.saturation }),
             now.blur && new filters.Blur({ blur: now.blur }),
             now.grayscale && new filters.Grayscale()
-        ].filter(Boolean)
+        ].filter(Boolean) as filters.BaseFilter<string>[]
         o.applyFilters()
         this.canvas.requestRenderAll()
         this.commitSoon()
     }
 
-    adjustments(o) {
-        const out = { brightness: 0, contrast: 0, saturation: 0, blur: 0, grayscale: false }
+    adjustments(o: FabricImage): Adjustments {
+        const out: Adjustments = { brightness: 0, contrast: 0, saturation: 0, blur: 0, grayscale: false }
         for (const f of o.filters ?? []) {
             const key = f.type.toLowerCase()
-            out[key] = key === "grayscale" ? true : f[key]
+            ;(out as unknown as Record<string, number | boolean>)[key] = key === "grayscale" ? true : (f as unknown as Record<string, number>)[key]
         }
         return out
     }
 
     // Rounded corners as a fraction (0 to 0.5) of the short side.
-    round(value) {
+    round(value: number): void {
         for (const o of this.selected) {
             if (!(o instanceof FabricImage)) continue
             o.radius = value
@@ -565,7 +610,7 @@ export class Editor extends EventTarget {
         this.commitSoon()
     }
 
-    applyRadius(o) {
+    applyRadius(o: FabricImage): void {
         const r = Math.min(o.width, o.height) * (o.radius || 0), w = o.width, h = o.height
         o.clipPath = r ? new Path(`M ${r} 0 H ${w - r} A ${r} ${r} 0 0 1 ${w} ${r} V ${h - r} A ${r} ${r} 0 0 1 ${w - r} ${h} H ${r} A ${r} ${r} 0 0 1 0 ${h - r} V ${r} A ${r} ${r} 0 0 1 ${r} 0 Z`,
             { originX: "center", originY: "center", left: 0, top: 0 }) : undefined
@@ -573,7 +618,7 @@ export class Editor extends EventTarget {
     }
 
     // ---- snapping ----
-    #snapMove({ target, e }) {
+    #snapMove({ target, e }: { target: FabricObject; e: MouseEvent | PointerEvent | TouchEvent }): void {
         this.guides = []
         if (this.snapping && !e.altKey) {
             target.setCoords()
@@ -586,7 +631,7 @@ export class Editor extends EventTarget {
         this.emit("transform", { target })
     }
 
-    #drawGuides(ctx) {
+    #drawGuides(ctx: CanvasRenderingContext2D): void {
         if (!this.guides.length || this.canvas.exporting) return
         const v = this.canvas.viewportTransform
         ctx.save()
@@ -608,8 +653,8 @@ export class Editor extends EventTarget {
 
     // ---- saving, undo ----
     // Photos are stored once in `assets`; objects only refer to them.
-    pack(object) {
-        const strip = data => {
+    pack(object: FabricObject): ObjectData {
+        const strip = (data: ObjectData): ObjectData => {
             if (data.assetId) data.src = ""
             data.objects?.forEach(strip)
             return data
@@ -617,19 +662,19 @@ export class Editor extends EventTarget {
         return strip(object.toObject())
     }
 
-    async unpack(list) {
-        const fill = data => {
+    async unpack(list: ObjectData[]): Promise<FabricObject[]> {
+        const fill = (data: ObjectData): ObjectData => {
             const copy = { ...data }
             if (copy.assetId) copy.src = this.assets.get(copy.assetId) ?? ""
             if (copy.objects) copy.objects = copy.objects.map(fill)
             return copy
         }
-        const objects = await util.enlivenObjects(list.map(fill))
+        const objects = await util.enlivenObjects<FabricObject>(list.map(fill))
         objects.forEach(o => this.applyLock(o))
         return objects
     }
 
-    snapshot() {
+    snapshot(): State {
         const selection = this.active instanceof ActiveSelection ? this.selected : null
         // toObject of a multi-selected item is relative to the selection.
         if (selection) this.canvas.discardActiveObject()
@@ -638,8 +683,8 @@ export class Editor extends EventTarget {
         return state
     }
 
-    commit() {
-        clearTimeout(this.timer)
+    commit(): void {
+        clearTimeout(this.timer!)
         this.timer = null
         if (this.restoring) return
         this.history.length = this.cursor + 1
@@ -652,9 +697,9 @@ export class Editor extends EventTarget {
     }
 
     // Forget photos that no undo step and no copy needs any more.
-    #dropUnusedAssets() {
-        const used = new Set()
-        const visit = data => { if (data.assetId) used.add(data.assetId); data.objects?.forEach(visit) }
+    #dropUnusedAssets(): void {
+        const used = new Set<string>()
+        const visit = (data: ObjectData): void => { if (data.assetId) used.add(data.assetId); data.objects?.forEach(visit) }
         this.history.forEach(state => state.objects.forEach(visit))
         this.clipboard?.forEach(visit)
         const now = Date.now()
@@ -664,13 +709,13 @@ export class Editor extends EventTarget {
         }
     }
 
-    commitSoon() {
-        clearTimeout(this.timer)
+    commitSoon(): void {
+        clearTimeout(this.timer!)
         this.timer = setTimeout(() => this.commit(), 350)
     }
 
     // The steps before this one belong to another design.
-    forgetBefore(state) {
+    forgetBefore(state: State): void {
         const i = this.history.indexOf(state)
         if (i < 1 || this.cursor < i) return
         this.history.splice(0, i)
@@ -678,11 +723,11 @@ export class Editor extends EventTarget {
         this.#dropUnusedAssets()
     }
 
-    get canUndo() { return this.cursor > 0 || Boolean(this.timer) }
-    get canRedo() { return this.cursor < this.history.length - 1 }
+    get canUndo(): boolean { return this.cursor > 0 || Boolean(this.timer) }
+    get canRedo(): boolean { return this.cursor < this.history.length - 1 }
 
-    step(by) {
-        if (this.active?.isEditing) this.active.exitEditing()
+    step(by: number): Promise<void> {
+        if ((this.active as IText | undefined)?.isEditing) (this.active as IText).exitEditing()
         if (this.timer) this.commit()
         const next = this.cursor + by
         if (next < 0 || next >= this.history.length) return this.busy
@@ -690,7 +735,7 @@ export class Editor extends EventTarget {
         return this.restore(this.history[next])
     }
 
-    restore(state) {
+    restore(state: State): Promise<void> {
         this.busy = this.busy.catch(() => {}).then(async () => {
             this.restoring = true
             try {
@@ -714,9 +759,9 @@ export class Editor extends EventTarget {
         return this.busy
     }
 
-    project() {
-        const state = this.snapshot(), used = new Set()
-        const visit = data => { if (data.assetId) used.add(data.assetId); data.objects?.forEach(visit) }
+    project(): Project {
+        const state = this.snapshot(), used = new Set<string>()
+        const visit = (data: ObjectData): void => { if (data.assetId) used.add(data.assetId); data.objects?.forEach(visit) }
         state.objects.forEach(visit)
         return {
             app: "tasarim-atolyesi", format: 1, title: this.title ?? "", ...state,
@@ -724,22 +769,22 @@ export class Editor extends EventTarget {
         }
     }
 
-    async open(project) {
+    async open(project: Project): Promise<void> {
         if (project?.app !== "tasarim-atolyesi" || project.format !== 1 || !Array.isArray(project.objects)
             || !(project.page?.width > 0) || !(project.page?.height > 0)) throw new Error("format")
         for (const [id, src] of Object.entries(project.assets ?? {})) {
             // Only pictures stored in the file itself: opening a file never loads anything from the internet.
             if (typeof src === "string" && src.startsWith("data:image/")) this.assets.set(id, src)
         }
-        const safe = data => {
-            if (data.type === "Image" && !this.assets.has(data.assetId)) return null
+        const safe = (data: ObjectData): ObjectData | null => {
+            if (data.type === "Image" && !this.assets.has(data.assetId!)) return null
             const { src, ...rest } = data
-            if (rest.objects) rest.objects = rest.objects.map(safe).filter(Boolean)
+            if (rest.objects) rest.objects = rest.objects.map(safe).filter(Boolean) as ObjectData[]
             return rest
         }
         this.title = project.title ?? ""
         const { width, height, background = null, grid = false } = project.page
-        await this.restore({ page: { width, height, background: safeBackground(background), grid }, objects: project.objects.map(safe).filter(Boolean) })
+        await this.restore({ page: { width, height, background: safeBackground(background), grid }, objects: project.objects.map(safe).filter(Boolean) as ObjectData[] })
         this.history = []
         this.cursor = -1
         this.commit()
@@ -747,7 +792,7 @@ export class Editor extends EventTarget {
     }
 
     // The design stays in the middle of the new page.
-    resizePage(width, height) {
+    resizePage(width: number, height: number): void {
         const dx = (width - this.page.width) / 2, dy = (height - this.page.height) / 2
         if (!dx && !dy) return
         this.canvas.discardActiveObject()
@@ -757,7 +802,7 @@ export class Editor extends EventTarget {
         this.commit()
     }
 
-    setPage(props) {
+    setPage(props: Partial<Page>): void {
         const { width, height } = this.page
         Object.assign(this.page, props)
         if (width !== this.page.width || height !== this.page.height) this.fit()
@@ -766,8 +811,8 @@ export class Editor extends EventTarget {
     }
 
     // The page as pixels, without handles, grid or anything outside it.
-    render({ scale = 1, transparent = false, only = null } = {}) {
-        const c = this.canvas, view = c.viewportTransform, hidden = []
+    render({ scale = 1, transparent = false, only = null }: { scale?: number; transparent?: boolean; only?: FabricObject[] | null } = {}): HTMLCanvasElement {
+        const c = this.canvas, view = c.viewportTransform, hidden: FabricObject[] = []
         if (only) for (const o of this.objects) if (!only.includes(o) && o.visible) { hidden.push(o); o.visible = false }
         c.exporting = { transparent }
         try {
@@ -781,13 +826,13 @@ export class Editor extends EventTarget {
         }
     }
 
-    toSVG(transparent = false) {
+    toSVG(transparent = false): string {
         const { width, height, background } = this.page, c = this.canvas, view = c.viewportTransform
         const selected = this.selected
         c.discardActiveObject()
         c.viewportTransform = [1, 0, 0, 1, 0, 0]
         try {
-            const svg = c.toSVG({ width, height, viewBox: { x: 0, y: 0, width, height } })
+            const svg = c.toSVG({ width: width as unknown as string, height: height as unknown as string, viewBox: { x: 0, y: 0, width, height } })
             return background && !transparent ? svg.replace("</defs>", `</defs>\n${pageSVG(background, width, height)}`) : svg
         } finally {
             c.setViewportTransform(view)
