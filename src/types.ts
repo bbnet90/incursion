@@ -42,5 +42,7 @@ declare module "fabric" {
         assetId?: string
         userLocked?: boolean
         radius?: number
+        frame?: string
+        look?: string
     }
 }

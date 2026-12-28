@@ -9,7 +9,8 @@ import { fitRect } from "./snap.ts"
 import { deleteDesign, lastDesign, listDesigns, loadDesign, loadMade, saveDesign, saveMade } from "./store.ts"
 import { AI_MODELS, askDesign } from "./ai.ts"
 import { DESIGNS, RATIOS, ratioSize, SIZES } from "./templates.ts"
-import { newId } from "./editor.ts"
+import { BLENDS, FRAMES, isClosedShape, LOOKS, newId, safeBlend } from "./editor.ts"
+import type { LookId } from "./editor.ts"
 import { dataURL, encode } from "./pictures.ts"
 import { BRUSHES, rgba } from "./tools.ts"
 import type { FabricObject, GroupProps, PathProps } from "fabric"
@@ -31,6 +32,11 @@ interface Props extends Record<string, unknown> {
     ondragover?: (e: DragEvent) => void
     ondragleave?: (e: DragEvent) => void
     ondrop?: (e: DragEvent) => void
+    onpointerdown?: (e: PointerEvent) => void
+    onpointermove?: (e: PointerEvent) => void
+    onpointerup?: (e: PointerEvent) => void
+    onpointerleave?: (e: PointerEvent) => void
+    onpointercancel?: (e: PointerEvent) => void
 }
 interface PopupState { box: HTMLDivElement; anchor: HTMLElement; key: string }
 interface ThumbCard extends HTMLButtonElement { firstChild: HTMLImageElement; lastChild: HTMLSpanElement }
@@ -89,6 +95,25 @@ export function startUI(editor: Editor, tools: Tools): void {
     let designId = newId() // where this design is kept in My designs
     let untouched: State | null = null // the first step of a ready design: only looking at it does not keep it
     let mine: Card[] = [], asked: string | null = null // the list, and the design whose Delete was pressed once
+    let photoTarget: FabricObject | null = null // closed shape waiting for a photo from the file picker
+    const HEX_COLOR = /^#[0-9a-f]{6}$/i
+    function loadColours(): string[] {
+        try {
+            const raw = JSON.parse(localStorage.getItem("colours") ?? "[]")
+            if (!Array.isArray(raw)) return []
+            const out: string[] = []
+            for (const item of raw) {
+                if (typeof item !== "string" || !HEX_COLOR.test(item)) continue
+                const lower = item.toLowerCase()
+                if (!out.includes(lower)) out.push(lower)
+                if (out.length >= 20) break
+            }
+            return out
+        } catch {
+            return []
+        }
+    }
+    let myColours = loadColours()
 
     // ---- small parts ----
     function toast(message: string) {
@@ -104,7 +129,7 @@ export function startUI(editor: Editor, tools: Tools): void {
     function slider(label: string, value: number, min: number, max: number, step: number, oninput: (v: number) => void, show: (v: number) => string | number = v => v) {
         const out = h("output", {}, String(show(value)))
         return h("label", { class: "slider" }, h("span", {}, label), out,
-            h("input", { type: "range", min, max, step, value, oninput: e => { const v = Number((e.target as HTMLInputElement).value); out.textContent = show(v) as string; oninput(v) } }))
+            h("input", { type: "range", "aria-label": label, min, max, step, value, oninput: e => { const v = Number((e.target as HTMLInputElement).value); out.textContent = show(v) as string; oninput(v) } }))
     }
 
     function colorInput(label: string, value: unknown, oninput: (c: string) => void) {
@@ -113,8 +138,54 @@ export function startUI(editor: Editor, tools: Tools): void {
         return box
     }
 
-    const palette = (pick: (c: string, n: number) => void) => h("div", { class: "palette" }, PALETTE.map(c =>
-        h("button", { type: "button", style: `background:${c}`, title: c, "aria-label": c, onclick: () => pick(c, 1), oncontextmenu: e => { e.preventDefault(); pick(c, 2) } })))
+    const saveColours = () => remember("colours", JSON.stringify(myColours))
+    function addColour(color: string) {
+        const hex = hexOf(color).toLowerCase()
+        if (!HEX_COLOR.test(hex)) return
+        myColours = [hex, ...myColours.filter(c => c !== hex)].slice(0, 20)
+        saveColours()
+        drawPanel()
+    }
+    function removeColour(color: string) {
+        myColours = myColours.filter(c => c !== color)
+        saveColours()
+        closePopup()
+        drawPanel()
+    }
+    function askRemoveColour(anchor: HTMLElement, color: string) {
+        openPopup(anchor, "colour:" + color,
+            h("div", { class: "row", style: "justify-content:flex-start" }, h("span", { class: "colour-dot", style: `background:${color}` }), h("strong", {}, color)),
+            h("button", { class: "plain wide", type: "button", style: "margin-top:10px", onclick: () => removeColour(color) }, svg("trash-2"), t("remove")))
+    }
+    const palette = (pick: (c: string, n: number) => void, current: () => string) => {
+        const swatch = (c: string) => {
+            let timer: ReturnType<typeof setTimeout> | null = null, held = false, sx = 0, sy = 0
+            const cancel = () => { if (timer) { clearTimeout(timer); timer = null } }
+            const btn: HTMLButtonElement = h("button", {
+                type: "button", style: `background:${c}`, title: c, "aria-label": c,
+                onclick: () => { if (held) { held = false; return } pick(c, 1) },
+                oncontextmenu: e => { e.preventDefault(); askRemoveColour(btn, c) },
+                onpointerdown: e => {
+                    if (e.button !== 0) return
+                    held = false; sx = e.clientX; sy = e.clientY
+                    cancel()
+                    timer = setTimeout(() => { timer = null; held = true; askRemoveColour(btn, c) }, 500)
+                },
+                onpointermove: e => { if (timer && Math.hypot(e.clientX - sx, e.clientY - sy) > 8) cancel() },
+                onpointerup: cancel, onpointerleave: cancel, onpointercancel: cancel
+            })
+            return h("span", { class: "swatch" }, btn,
+                h("button", { class: "del", type: "button", title: t("remove"), "aria-label": `${t("remove")} ${c}`, onclick: e => { e.stopPropagation(); removeColour(c) } }, svg("x")))
+        }
+        return h("div", { class: "palette-wrap" },
+            h("div", { class: "palette" }, PALETTE.map(c =>
+                h("button", { type: "button", style: `background:${c}`, title: c, "aria-label": c, onclick: () => pick(c, 1), oncontextmenu: e => { e.preventDefault(); pick(c, 2) } }))),
+            h("div", { class: "my-colours" },
+                h("h2", {}, t("myColours")),
+                h("div", { class: "palette" },
+                    h("button", { class: "add-colour", type: "button", title: t("addColour"), "aria-label": t("addColour"), onclick: () => addColour(current()) }, svg("plus")),
+                    myColours.map(swatch))))
+    }
 
     const check = (label: string, checked: boolean, onchange: (v: boolean) => void) => h("label", { class: "row" }, label, h("input", { type: "checkbox", checked, onchange: e => onchange((e.target as HTMLInputElement).checked) }))
 
@@ -310,6 +381,23 @@ export function startUI(editor: Editor, tools: Tools): void {
             }
         }
         if (state.panel === "photos") drawPanel()
+    }
+
+    async function fillShape(shape: FabricObject, file: File) {
+        const mine = generation
+        try {
+            const src = await new Promise<string>((resolve, reject) => {
+                const reader = new FileReader()
+                reader.onload = () => resolve(reader.result as string)
+                reader.onerror = reject
+                reader.readAsDataURL(file)
+            })
+            if (mine !== generation || !editor.objects.includes(shape)) return
+            tools.use("select")
+            await editor.photoInShape(shape, src, file.name?.replace(/\.[^.]+$/, "") || t("image"))
+        } catch {
+            toast(t("photoFailed", file.name || t("image")))
+        }
     }
 
     function placePhoto(image: FabricImage, at?: XY | null) {
@@ -621,7 +709,7 @@ export function startUI(editor: Editor, tools: Tools): void {
             } }, f))
         ],
         photos: () => [
-            h("button", { class: "main wide", type: "button", onclick: () => $("photos")!.click() }, svg("plus"), t("choosePhoto")),
+            h("button", { class: "main wide", type: "button", onclick: () => { photoTarget = null; $("photos")!.click() } }, svg("plus"), t("choosePhoto")),
             h("p", { class: "hint" }, t("photoHint")),
             editor.assets.size > 0 && h("h2", {}, t("inDesign")),
             h("div", { class: "grid" }, usedPhotos().map(src => h("button", { class: "photo", type: "button", "aria-label": t("image"), onclick: async () => { tools.use("select"); placePhoto(await editor.image(src)) } }, h("img", { src, alt: "" }))))
@@ -700,7 +788,7 @@ export function startUI(editor: Editor, tools: Tools): void {
             h("h2", {}, t("pageSize")), sizeForm(t("done"), (width, height) => { editor.resizePage(width, height); drawPanel() }, editor.page),
             h("h2", {}, t("pageColor")),
             h("div", { class: "row" }, colorInput(t("pageColor"), editor.page.background, c => editor.setPage({ background: c })), h("button", { class: "plain", type: "button", onclick: () => { editor.setPage({ background: null }); drawPanel() } }, t("noBackground"))),
-            palette(c => { editor.setPage({ background: c }); drawPanel() }),
+            palette(c => { editor.setPage({ background: c }); drawPanel() }, () => hexOf(editor.page.background)),
             h("h2", {}, t("gradient")), gradientPart(() => editor.page.background, spec => { editor.setPage({ background: spec }); drawPanel() }),
             h("h2", {}, t("helpers")),
             check(t("grid"), editor.page.grid, v => editor.setPage({ grid: v })), check(t("snap"), editor.snapping, v => { editor.snapping = v })
@@ -764,7 +852,7 @@ export function startUI(editor: Editor, tools: Tools): void {
             h("div", { class: "pair" },
                 h("label", {}, colorInput(t("color1"), o.color1, c => { o.color1 = c }), "1"), button("arrow-left-right", t("swap"), () => { [o.color1, o.color2] = [o.color2, o.color1]; drawPanel() }),
                 h("label", {}, colorInput(t("color2"), o.color2, c => { o.color2 = c }), "2")),
-            palette((c, n) => { (o as unknown as Record<string, string>)["color" + n] = c; drawPanel() })
+            palette((c, n) => { (o as unknown as Record<string, string>)["color" + n] = c; drawPanel() }, () => o.color1)
         ]
     }
 
@@ -877,22 +965,25 @@ export function startUI(editor: Editor, tools: Tools): void {
             const fonts = [...FONTS.map(f => f[0]), ...SYSTEM_FONTS]
             const now = o.fontFamily.split(",")[0].replaceAll("'", "")
             if (!fonts.includes(now)) fonts.unshift(now)
-            const toggle = (name: string, label: string, prop: "fontWeight" | "fontStyle" | "underline", on: string | number | boolean, off: string | number | boolean) => button(name, label, () => { editor.update({ [prop]: o[prop] === on ? off : on }); drawBar() }, { "aria-pressed": String(o[prop] === on) })
+            const toggle = (name: string, label: string, prop: "fontWeight" | "fontStyle" | "underline" | "linethrough", on: string | number | boolean, off: string | number | boolean) => button(name, label, () => { editor.update({ [prop]: o[prop] === on ? off : on }); drawBar() }, { "aria-pressed": String(o[prop] === on) })
+            const lines = o.text.split("\n").filter(l => l.trim().length > 0)
+            const isList = lines.length > 0 && lines.every(l => l.startsWith("• "))
             parts.push(
                 h("select", { "aria-label": t("font"), title: t("font"), onchange: async e => { const f = (e.target as HTMLSelectElement).value; await fontReady(f); editor.update({ fontFamily: f }) } }, fonts.map(f => h("option", { value: f, selected: f === now, style: `font-family:"${f}"` }, f))),
                 h("input", { type: "number", min: 4, max: 2000, value: Math.round(o.fontSize), "aria-label": t("fontSize"), title: t("fontSize"), oninput: e => { const v = Number((e.target as HTMLInputElement).value); if (v >= 4) editor.update({ fontSize: Math.min(2000, v) }) } }),
                 colorInput(t("color"), o.fill, c => editor.update({ fill: c })),
-                toggle("bold", t("bold"), "fontWeight", 700, 400), toggle("italic", t("italic"), "fontStyle", "italic", "normal"), toggle("underline", t("underline"), "underline", true, false),
+                toggle("bold", t("bold"), "fontWeight", 700, 400), toggle("italic", t("italic"), "fontStyle", "italic", "normal"), toggle("underline", t("underline"), "underline", true, false), toggle("strikethrough", t("strikethrough"), "linethrough", true, false),
+                button("list", t("list"), () => { editor.toggleList(); drawBar() }, { "aria-pressed": String(isList) }),
                 ...[["left", "text-align-start", "alignLeft"], ["center", "text-align-center", "alignCenter"], ["right", "text-align-end", "alignRight"]].map(([v, name, label]) => button(name, t(label), () => { editor.update({ textAlign: v }); drawBar() }, { "aria-pressed": String(o.textAlign === v) })),
                 pop("spacing", "sliders-horizontal", t("spacing"), () => [
                     slider(t("letterSpacing"), o.charSpacing, -100, 800, 10, v => editor.update({ charSpacing: v })), slider(t("lineSpacing"), o.lineHeight, .6, 2.5, .05, v => editor.update({ lineHeight: v })), ...outlinePart(o)]))
         } else if (o instanceof FabricImage) {
             const drawn = o.kind !== "image"
-            if (!drawn) parts.push(button("crop", t("crop"), () => tools.startCrop(o), { text: true }))
+            if (!drawn) parts.push(button("crop", t("crop"), () => tools.startCrop(o), { text: true }), pop("frame", "shapes", t("shape"), () => framePart(o)))
             parts.push(button("scissors", t("cutOut"), () => { tools.startCutOut(o); toast(t("cutOutHint")) }, { text: true }))
             if (!drawn) parts.push(pop("adjust", "sliders-horizontal", t("adjust"), () => {
                 const a = editor.adjustments(o)
-                return [...(["brightness", "contrast", "saturation"] as const).map(k => slider(t(k), Math.round(a[k] * 100), -100, 100, 1, v => editor.adjust({ [k]: v / 100 }))),
+                return [looksPart(o), ...(["brightness", "contrast", "saturation"] as const).map(k => slider(t(k), Math.round(a[k] * 100), -100, 100, 1, v => editor.adjust({ [k]: v / 100 }))),
                     slider(t("blur"), Math.round(a.blur * 100), 0, 100, 1, v => editor.adjust({ blur: v / 100 })), check(t("grayscale"), a.grayscale, v => editor.adjust({ grayscale: v })),
                     slider(t("corners"), Math.round((o.radius || 0) * 200), 0, 100, 1, v => editor.round(v / 200), v => v + "%")]
             }))
@@ -902,14 +993,75 @@ export function startUI(editor: Editor, tools: Tools): void {
             else parts.push(colorInput(t("color"), o.stroke, c => editor.update({ stroke: c })))
             if (!open) parts.push(pop("gradient", "blend", t("gradient"), () => gradientPart(() => o.fill, fill => editor.update({ fill: typeof fill === "string" ? fill : shapeGradient(fill) }))))
             parts.push(pop("outline", "sliders-horizontal", t("outline"), () => outlinePart(o)))
+            if (isClosedShape(o)) parts.push(button("image-plus", t("photoInside"), () => { photoTarget = o; $("photos")!.click() }, { text: true }))
         }
         if (parts.length) parts.push(gap())
-        const box = pop("opacity", "droplets", t("opacity"), () => [slider(t("opacity"), Math.round(o.opacity * 100), 0, 100, 1, v => editor.update({ opacity: v / 100 }), v => v + "%"), ...shadowPart(o)])
+        const box = pop("opacity", "droplets", t("opacity"), () => [slider(t("opacity"), Math.round(o.opacity * 100), 0, 100, 1, v => editor.update({ opacity: v / 100 }), v => v + "%"), blendPart(o), ...shadowPart(o)])
         parts.push(box, pop("position", "layers", t("position"), () => positionPart(many)), gap())
         if (many) parts.push(button("group", t("group"), () => editor.group(), { text: true }))
         if (o instanceof Group && !many) parts.push(button("ungroup", t("ungroup"), () => editor.ungroup(), { text: true }))
         parts.push(button("copy", t("duplicate"), () => editor.duplicate()), button("trash-2", t("remove"), () => editor.remove()))
         bar.replaceChildren(...parts as (Node | string)[])
+    }
+
+    function framePart(o: FabricImage) {
+        return [
+            h("button", { class: "plain wide", type: "button", style: "margin-bottom:8px", "aria-pressed": String(!o.frame), onclick: () => { editor.setFrame(null); closePopup() } }, t("none")),
+            h("div", { class: "grid four" }, FRAMES.map(id => {
+                const drawing = document.createElementNS("http://www.w3.org/2000/svg", "svg"), path = document.createElementNS("http://www.w3.org/2000/svg", "path")
+                drawing.setAttribute("viewBox", "0 0 40 40")
+                path.setAttribute("d", shapePath(id, 40, 40))
+                path.setAttribute("fill", "currentColor")
+                drawing.append(path)
+                return h("button", {
+                    class: "tile", type: "button", title: t(id), "aria-label": t(id), "aria-pressed": String(o.frame === id),
+                    onclick: () => { editor.setFrame(id); closePopup() }
+                }, drawing)
+            }))
+        ]
+    }
+
+    function looksPart(o: FabricImage) {
+        const size = 64, base = document.createElement("canvas")
+        base.width = base.height = size
+        const bg = base.getContext("2d")!
+        const sw = o.width, sh = o.height, scale = Math.max(size / sw, size / sh), cw = size / scale, ch = size / scale
+        // Read the unfiltered element so each tile previews its own look on the photo.
+        bg.drawImage(o._originalElement, o.cropX + (sw - cw) / 2, o.cropY + (sh - ch) / 2, cw, ch, 0, 0, size, size)
+        const pixels = bg.getImageData(0, 0, size, size)
+        const preview = (m: number[] | null): string => {
+            if (!m) return base.toDataURL()
+            const copy = new ImageData(new Uint8ClampedArray(pixels.data), size, size), d = copy.data
+            for (let i = 0; i < d.length; i += 4) {
+                const r = d[i], g = d[i + 1], b = d[i + 2]
+                d[i] = r * m[0] + g * m[1] + b * m[2] + m[4] * 255
+                d[i + 1] = r * m[5] + g * m[6] + b * m[7] + m[9] * 255
+                d[i + 2] = r * m[10] + g * m[11] + b * m[12] + m[14] * 255
+            }
+            const c = document.createElement("canvas")
+            c.width = c.height = size
+            c.getContext("2d")!.putImageData(copy, 0, 0)
+            return c.toDataURL()
+        }
+        const now = editor.adjustments(o).look
+        const buttons: HTMLButtonElement[] = []
+        for (const id of Object.keys(LOOKS) as LookId[]) {
+            const btn: HTMLButtonElement = h("button", {
+                type: "button", class: "look", "aria-pressed": String(now === id), title: t("look-" + id),
+                onclick: () => {
+                    editor.adjust({ look: id })
+                    buttons.forEach(b => b.setAttribute("aria-pressed", String(b === btn)))
+                }
+            }, h("img", { src: preview(LOOKS[id]), alt: "" }), h("span", {}, t("look-" + id)))
+            buttons.push(btn)
+        }
+        return h("div", { class: "looks" }, buttons)
+    }
+
+    function blendPart(o: FabricObject) {
+        return h("label", { class: "blend-row" }, h("span", {}, t("blendMode")),
+            h("select", { "aria-label": t("blendMode"), onchange: e => editor.update({ globalCompositeOperation: safeBlend((e.target as HTMLSelectElement).value) }) },
+                BLENDS.map(mode => h("option", { value: mode, selected: safeBlend(o.globalCompositeOperation) === mode }, t("blend-" + mode)))))
     }
 
     function outlinePart(o: FabricObject) {
@@ -1002,9 +1154,21 @@ export function startUI(editor: Editor, tools: Tools): void {
         if (made) return at && placeMade(made, at)
         const project = files.find(f => f.name.endsWith(".json"))
         if (project) openProject(project)
-        else addPhotos(files, at)
+        else {
+            const hit = at && files.length === 1 ? editor.objectAt(at) : undefined
+            if (isClosedShape(hit)) fillShape(hit, files[0])
+            else addPhotos(files, at)
+        }
     })
-    $("photos")!.addEventListener("change", e => { addPhotos([...(e.target as HTMLInputElement).files!]); (e.target as HTMLInputElement).value = "" })
+    $("photos")!.addEventListener("change", e => {
+        const files = [...(e.target as HTMLInputElement).files!]
+        ;(e.target as HTMLInputElement).value = ""
+        const target = photoTarget
+        photoTarget = null
+        if (target && files[0]) fillShape(target, files[0])
+        else if (files.length) addPhotos(files)
+    })
+    $("photos")!.addEventListener("cancel", () => { photoTarget = null })
     $("project")!.addEventListener("change", e => { if ((e.target as HTMLInputElement).files![0]) openProject((e.target as HTMLInputElement).files![0]); (e.target as HTMLInputElement).value = "" })
     addEventListener("pointerdown", e => { if (popup && !popup.box.contains(e.target as Node) && !popup.anchor.contains(e.target as Node)) closePopup() }, true)
     $("holder")!.addEventListener("contextmenu", e => e.preventDefault())
