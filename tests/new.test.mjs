@@ -535,3 +535,25 @@ test("the four dots are the last used colours, newest first, also after a restar
     await close()
     clean()
 })
+
+test("on a phone the colour circle fits and makes room for the pipette", async () => {
+    const size = page.viewportSize()
+    await rect(100, 100, 300, 300, "#12ab34")
+    await rect(500, 500, 300, 300, "#ff0000")
+    try {
+        await page.setViewportSize({ width: 360, height: 640 })
+        await page.waitForTimeout(200)
+        await use("select")
+        await run(() => studio.editor.select([studio.editor.objects[1]]))
+        await page.locator("#bar .color").first().click()
+        const box = await page.locator(".picker").boundingBox()
+        assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= 360 && box.y + box.height <= 640, JSON.stringify(box))
+        await page.locator(".quick .icon").click()
+        assert.equal(await page.locator(".picker").isVisible(), false)
+        await page.mouse.click(...await at(250, 250))
+        assert.equal(await run(() => studio.editor.objects[1].fill), "#12ab34")
+        assert.equal(await page.locator(".picker").isVisible(), true)
+        await page.keyboard.press("Escape")
+        clean()
+    } finally { await page.setViewportSize(size) }
+})

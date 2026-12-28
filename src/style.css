@@ -280,7 +280,7 @@ input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent);
     border-radius: 50%;
     background-color: var(--paper);
     background-image:
-        conic-gradient(from 8deg, transparent 0deg, var(--cp-rgb) 344deg, transparent 344deg),
+        conic-gradient(from 8deg at 50% calc(50% + .1px), transparent 0deg, var(--cp-rgb) 344deg, transparent 344deg),
         linear-gradient(45deg, var(--soft) 25%, transparent 25%),
         linear-gradient(-45deg, var(--soft) 25%, transparent 25%),
         linear-gradient(45deg, transparent 75%, var(--soft) 75%),
@@ -297,7 +297,8 @@ input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent);
     width: 212px;
     height: 212px;
     border-radius: 50%;
-    background: conic-gradient(from 90deg, #ff0000, #ffff00, #00ff00, #00ffff, #0000ff, #ff00ff, #ff0000);
+    /* A little off the middle: Android draws a line through a row of pixels at exactly the middle */
+    background: conic-gradient(from 90deg at 50% calc(50% + .1px), #ff0000, #ffff00, #00ff00, #00ffff, #0000ff, #ff00ff, #ff0000);
     box-shadow: inset 0 0 0 1px var(--line);
     touch-action: none;
     cursor: crosshair;
@@ -455,3 +456,4 @@ input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent);
 .quick .dot:hover { transform: scale(1.1); }
 .pipette { position: fixed; z-index: 14; cursor: crosshair; touch-action: none; }
 .pipette-colour { position: fixed; width: 44px; height: 44px; margin: -58px 0 0 14px; border-radius: 50%; border: 3px solid #fff; box-shadow: 0 0 0 1px rgba(0, 0, 0, .4), var(--lift); pointer-events: none; }
+@media (max-width: 720px) { .picker.aside { visibility: hidden; } }

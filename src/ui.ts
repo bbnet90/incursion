@@ -221,12 +221,14 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         look()
         editor.holder.append(sheet)
         pick.setAttribute("aria-pressed", "true")
+        picker?.box.classList.add("aside") // on a phone it covers the page
         pipette = { sheet, pick }
     }
 
     function stopPipette() {
         pipette?.sheet.remove()
         pipette?.pick.setAttribute("aria-pressed", "false")
+        picker?.box.classList.remove("aside")
         pipette = null
     }
 

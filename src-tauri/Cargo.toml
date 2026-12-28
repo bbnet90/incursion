@@ -1,6 +1,6 @@
 [package]
 name = "tasarim-atolyesi"
-version = "0.3.0"
+version = "0.3.1"
 description = "Incursion as an Android app and a desktop window"
 license = "MIT"
 edition = "2024"
