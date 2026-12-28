@@ -63,6 +63,7 @@ export class Tools {
         if (this.name === name && name !== "select") return
         if (this.crop) this.cancelCrop()
         this.points = null
+        this.cutTarget = null
         this.#clear()
         this.before = this.name
         this.name = name
@@ -77,8 +78,8 @@ export class Tools {
     set panning(on) {
         this.handPan = on
         this.canvas.setCursor(on ? "grab" : this.canvas.defaultCursor)
-        this.canvas.skipTargetFind = on || !this.editor.interactive
-        this.canvas.selection = !on && this.editor.interactive && !this.editor.layerMode
+        this.canvas.skipTargetFind = on || Boolean(this.crop) || !this.editor.interactive
+        this.canvas.selection = !on && !this.crop && this.editor.interactive && !this.editor.layerMode
     }
 
     #at(e) {
@@ -399,7 +400,6 @@ export class Tools {
 
     #endLasso(points) {
         const cut = this.cutTarget
-        this.cutTarget = null
         this.use("select")
         if (points.length < 3) return
         const area = new Path2D(polygonPath(points, true))
@@ -418,11 +418,22 @@ export class Tools {
     }
 
     #cutOut(target, area) {
-        return this.#repaint(target, (g, scale) => {
-            g.globalCompositeOperation = "destination-in"
-            g.scale(scale, scale)
-            g.fill(area)
+        return this.#queue(async () => {
+            const image = await this.#repaint(target, (g, scale) => {
+                g.globalCompositeOperation = "destination-in"
+                g.scale(scale, scale)
+                g.fill(area)
+            })
+            this.canvas.requestRenderAll()
+            this.editor.commit()
+            if (image?.selectable) this.editor.select([image])
         })
+    }
+
+    // Pixel changes take a moment: a second one must start from the result of the first.
+    #queue(action) {
+        this.pixels = (this.pixels ?? Promise.resolve()).catch(() => {}).then(action)
+        return this.pixels
     }
 
     // Turns one object into pixels, lets `paint` change them in page coordinates and puts it back.
@@ -458,8 +469,12 @@ export class Tools {
     }
 
     // ---- eraser: cleans drawings only, unless "everything" is on ----
-    async erase(points) {
+    erase(points) {
         const { size, eraseAll } = this.options
+        return this.#queue(() => this.#erase(points, size, eraseAll))
+    }
+
+    async #erase(points, size, eraseAll) {
         const drawn = o => o.kind === "stroke" || o.kind === "fill"
         const near = o => {
             o.setCoords()
@@ -552,7 +567,7 @@ export class Tools {
         if (!(target instanceof FabricImage)) return
         this.use("select")
         const el = target.getElement(), before = target.toObject()
-        this.crop = { target, before: { cropX: before.cropX, cropY: before.cropY, width: before.width, height: before.height, left: target.left, top: target.top, angle: target.angle, clipPath: target.clipPath } }
+        this.crop = { target, before: { cropX: before.cropX, cropY: before.cropY, width: before.width, height: before.height, left: target.left, top: target.top, angle: target.angle, clipPath: target.clipPath }, origin: target.getCenterPoint() }
         // Work upright and show the whole photo while cropping.
         const w = el.naturalWidth || el.width, h = el.naturalHeight || el.height
         const sx = target.scaleX, sy = target.scaleY
@@ -626,7 +641,7 @@ export class Tools {
     }
 
     applyCrop() {
-        const { target, box: b, full: f, before } = this.crop
+        const { target, box: b, full: f, before, origin } = this.crop
         const sx = target.scaleX, sy = target.scaleY
         const w = b.w / sx, h = b.h / sy
         const x = (b.x - f.x) / sx, y = (b.y - f.y) / sy
@@ -634,7 +649,8 @@ export class Tools {
             cropX: target.flipX ? target.width - x - w : x, cropY: target.flipY ? target.height - y - h : y,
             width: w, height: h, left: b.x, top: b.y
         })
-        const centre = target.getCenterPoint()
+        // The crop was made on the upright photo: turn its new centre back with the photo.
+        const centre = target.getCenterPoint().rotate(before.angle * Math.PI / 180, origin)
         target.set({ angle: before.angle })
         target.setPositionByOrigin(centre, "center", "center")
         this.editor.applyRadius(target)

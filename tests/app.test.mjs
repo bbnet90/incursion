@@ -321,6 +321,65 @@ test("cutting out by hand keeps only the inside", async () => {
     clean()
 })
 
+test("cropping a rotated photo leaves the rest where it was", async () => {
+    const src = await png(400, 200, "g.fillStyle='#ff0000';g.fillRect(0,0,200,200);g.fillStyle='#0000ff';g.fillRect(200,0,200,200)")
+    await run(async src => {
+        const o = await studio.editor.image(src, { left: 600, top: 300, angle: 90 })
+        studio.editor.add(o); studio.tools.startCrop(o)
+    }, src)
+    // On the page the photo covers x 400-600, y 300-700: red above, blue below. Upright it is x 300-700, y 400-600.
+    await drag([[700, 500], [500, 500]])
+    await page.keyboard.press("Enter")
+    await page.waitForTimeout(100)
+    assert.deepEqual(await pixel(500, 400), [255, 0, 0, 255])
+    assert.deepEqual(await pixel(500, 600), [255, 255, 255, 255])
+    clean()
+})
+
+test("cut out: can be undone, and a cancelled one is forgotten", async () => {
+    const src = await png(400, 400, "g.fillStyle='#008800';g.fillRect(0,0,400,400)")
+    await run(async src => { const o = await studio.editor.image(src, { left: 300, top: 300 }); studio.editor.add(o); studio.tools.startCutOut(o) }, src)
+    await page.keyboard.press("Escape")
+    await use("lasso")
+    await drag([[250, 250], [750, 250], [750, 750], [250, 750]])
+    await settle()
+    assert.equal(await run(() => studio.editor.selected.length), 1, "a normal selection again")
+    await run(() => studio.tools.startCutOut(studio.editor.objects[0]))
+    await drag([[400, 400], [600, 400], [600, 600], [400, 600], [400, 410]])
+    await settle()
+    assert.deepEqual(await pixel(330, 330), [255, 255, 255, 255])
+    await page.keyboard.press("Control+z")
+    await settle()
+    assert.deepEqual(await pixel(330, 330), [0, 136, 0, 255])
+    clean()
+})
+
+test("two quick eraser strokes both count", async () => {
+    await use("draw", { brush: "brush", size: 60, color1: "#0000ff" })
+    await drag([[100, 400], [900, 400]])
+    await run(() => {
+        studio.tools.options.size = 80
+        const { tools } = studio
+        return Promise.all([tools.erase([{ x: 300, y: 340 }, { x: 300, y: 460 }]), tools.erase([{ x: 700, y: 340 }, { x: 700, y: 460 }])])
+    })
+    assert.deepEqual([await pixel(300, 400), await pixel(700, 400)], [[255, 255, 255, 255], [255, 255, 255, 255]])
+    assert.deepEqual(await pixel(500, 400), [0, 0, 255, 255])
+    clean()
+})
+
+test("space bar while cropping does not let the photo slip away", async () => {
+    const src = await png(400, 200, "g.fillStyle='#ff0000';g.fillRect(0,0,400,200)")
+    await run(async src => { const o = await studio.editor.image(src, { left: 300, top: 300 }); studio.editor.add(o); studio.tools.startCrop(o) }, src)
+    await page.keyboard.down("Space"); await page.keyboard.up("Space")
+    await drag([[700, 400], [500, 400]])
+    await drag([[400, 400], [450, 400]])
+    await page.keyboard.press("Enter")
+    await page.waitForTimeout(100)
+    const [o] = await objects()
+    near([o.left, o.width, o.cropX], [350, 200, 50])
+    clean()
+})
+
 test("text: add, type, style, resize, and the panel bar follows", async () => {
     await panel("Text")
     await page.getByRole("button", { name: "Add a heading" }).click()
