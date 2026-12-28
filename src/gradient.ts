@@ -17,7 +17,7 @@ export const GRADIENTS: string[][] = [["#ffd21f", "#e4572e"], ["#f5b5d0", "#c9b6
 export const MAX_STOPS = 12
 export const MAX_TURNS = 8
 
-const HEX = /^#[0-9a-f]{6}$/i
+const HEX = /^#(?:[0-9a-f]{6}|[0-9a-f]{8})$/i // with two more digits it is see-through
 const isSpec = (v: unknown): v is Blend => Boolean(v) && HEX.test((v as Blend).from) && HEX.test((v as Blend).to) && Object.hasOwn(DIRECTIONS, (v as Blend).direction)
 const part = (v: unknown): v is number => typeof v === "number" && v >= 0 && v <= 1
 const round = (angle: number): number => ((angle % 360) + 360) % 360
@@ -78,7 +78,7 @@ function along(line: (XY & { at: number })[], x: number, y: number, size: number
     return sum / all
 }
 
-const rgbOf = (hex: string): number[] => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16))
+const rgbOf = (hex: string): number[] => [1, 3, 5, 7].map(i => parseInt(hex.slice(i, i + 2) || "ff", 16))
 function mix(stops: { at: number; rgb: number[] }[], at: number): number[] {
     let i = 0
     while (i < stops.length && stops[i].at <= at) i++
@@ -98,11 +98,11 @@ function field(b: Blend, w: number, h: number): HTMLCanvasElement {
     el.width = Math.max(8, Math.round(FIELD * w / big))
     el.height = Math.max(8, Math.round(FIELD * h / big))
     const g = el.getContext("2d")!, image = g.createImageData(el.width, el.height), line = flowLine(b, w, h), size = Math.hypot(w, h)
-    const table = new Uint8ClampedArray(1025 * 3), stops = stopsOf(b).map(s => ({ at: s.at, rgb: rgbOf(s.color) }))
-    for (let i = 0; i <= 1024; i++) table.set(mix(stops, i / 1024), i * 3)
+    const table = new Uint8ClampedArray(1025 * 4), stops = stopsOf(b).map(s => ({ at: s.at, rgb: rgbOf(s.color) }))
+    for (let i = 0; i <= 1024; i++) table.set(mix(stops, i / 1024), i * 4)
     for (let y = 0, k = 0; y < el.height; y++) for (let x = 0; x < el.width; x++, k += 4) {
-        const at = along(line, ((x + .5) / el.width * (1 + 2 * MARGIN) - MARGIN) * w, ((y + .5) / el.height * (1 + 2 * MARGIN) - MARGIN) * h, size), i = Math.round(at * 1024) * 3
-        image.data[k] = table[i]; image.data[k + 1] = table[i + 1]; image.data[k + 2] = table[i + 2]; image.data[k + 3] = 255
+        const at = along(line, ((x + .5) / el.width * (1 + 2 * MARGIN) - MARGIN) * w, ((y + .5) / el.height * (1 + 2 * MARGIN) - MARGIN) * h, size), i = Math.round(at * 1024) * 4
+        image.data[k] = table[i]; image.data[k + 1] = table[i + 1]; image.data[k + 2] = table[i + 2]; image.data[k + 3] = table[i + 3]
     }
     g.putImageData(image, 0, 0)
     fields.set(b, { ratio, el })
@@ -130,7 +130,7 @@ function flowSVG(b: Blend, id: string, x: number, y: number, w: number, h: numbe
     const [p, q] = flowLine(b, w, h)
     return `<linearGradient id="${id}" gradientUnits="userSpaceOnUse" ${move && `gradientTransform="${move}"`} x1="${x + p.x}" y1="${y + p.y}" x2="${x + q.x}" y2="${y + q.y}">${svgStops(b)}</linearGradient>`
 }
-const svgStops = (b: Blend): string => stopsOf(b).map(({ at, color }) => `<stop offset="${at}" stop-color="${color}"/>`).join("")
+const svgStops = (b: Blend): string => stopsOf(b).map(({ at, color }) => `<stop offset="${at}" stop-color="${color.slice(0, 7)}"${color.length > 7 ? ` stop-opacity="${rgbOf(color)[3] / 255}"` : ""}/>`).join("")
 
 /** The fill or outline of an object with a gradient at its own angle. It always fits the size the object has now. */
 let flows = 0
@@ -232,7 +232,7 @@ export function gradientOf(fill: unknown): Blend | null {
 export function colourAt(b: Blend, x: number, y: number, w = 1, h = 1): string {
     x = Number.isFinite(x) ? x : .5; y = Number.isFinite(y) ? y : .5
     const { direction } = b, stops = stopsOf(b).map(s => ({ at: s.at, rgb: rgbOf(s.color) }))
-    const hex = (at: number) => "#" + mix(stops, at).map(v => Math.round(v).toString(16).padStart(2, "0")).join("")
+    const hex = (at: number) => "#" + mix(stops, at).map(v => Math.round(v).toString(16).padStart(2, "0")).join("").replace(/ff$/, "")
     if (isFlow(b)) return hex(along(flowLine(b, w, h), x * w, y * h, Math.hypot(w, h)))
     const [x1, y1, x2, y2] = DIRECTIONS[direction], dx = x2 - x1, dy = y2 - y1
     const place = direction === "out" ? Math.hypot(x - x1, y - y1) / .5 : ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy)

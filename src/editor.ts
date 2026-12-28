@@ -707,6 +707,7 @@ export class Editor extends EventTarget {
         this.ownView = true
         this.canvas.relativePan(new Point(dx * factor, dy * factor))
         this.emit("view")
+        this.canvas.requestRenderAll() // Fabric itself does not paint after this
     }
 
     // ---- objects ----

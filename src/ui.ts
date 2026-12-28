@@ -14,6 +14,7 @@ import { BLENDS, FRAMES, isClosedShape, LOOKS, newId, safeBlend, rgba } from "./
 import type { Editor, LookId } from "./editor.ts"
 import { dataURL, encode, Photo } from "./pictures.ts"
 import { BrushStroke } from "./vector.ts"
+import { colourPicker, parseColour } from "./colour.ts"
 import { DEFAULT_CURVE, safeCurve, sampleCurvePath } from "./tone.ts"
 import type { Curve } from "./tone.ts"
 import { makePDF, pointsOf } from "./pdf.ts"
@@ -95,9 +96,19 @@ const hexOf = (fill: unknown): string => {
     return "#" + rgba(color).slice(0, 3).map(v => v.toString(16).padStart(2, "0")).join("")
 }
 
+// The same with its opacity, when it is see-through
+const hexaOf = (fill: unknown): string => {
+    const color = firstColor(fill)
+    if (typeof color !== "string" || color === "transparent") return "#000000"
+    if (parseColour(color)) return color.toLowerCase()
+    const alpha = rgba(color)[3]
+    return hexOf(color) + (alpha < 255 ? alpha.toString(16).padStart(2, "0") : "")
+}
+
 export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "closing" | "openText" | "convert"> {
     const state: EditorState = { panel: "templates", type: "png", scale: 1, transparent: false, editableText: true, quality: 92, drawShapes: false, pages: null }
     const live: Live = {}
+    let picker: PopupState | null = null // the colour circle; it may stand on an open menu
     let popup: PopupState | null = null, toastTimer: ReturnType<typeof setTimeout> | null = null, thumbs: ThumbCard[] | null = null
     let generation = 0 // changes with every new design, so late photos do not land on it
     let designId = newId() // where this design is kept in My designs
@@ -147,10 +158,39 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
             h("input", { type: "range", "aria-label": label, min, max, step, value, oninput: e => { const v = Number((e.target as HTMLInputElement).value); out.textContent = show(v) as string; oninput(v) } }))
     }
 
-    function colorInput(label: string, value: unknown, oninput: (c: string) => void) {
-        const input = h("input", { type: "color", value: hexOf(value), "aria-label": label, oninput: e => { box.classList.remove("empty"); oninput((e.target as HTMLInputElement).value) } })
-        const box: HTMLSpanElement = h("span", { class: "color" + (!value || value === "transparent" ? " empty" : ""), title: label }, input)
+    // A round button with the colour; it opens the colour circle. With `alpha` the colour can be see-through: #rrggbbaa.
+    function colorInput(label: string, value: unknown, oninput: (c: string) => void, alpha = false) {
+        let now = alpha ? hexaOf(value) : hexOf(value)
+        const box: HTMLButtonElement = h("button", {
+            class: "color" + (!value || value === "transparent" ? " empty" : ""), type: "button", title: label, "aria-label": label, "aria-haspopup": "dialog", "aria-expanded": "false", style: `--now:${now}`,
+            onmousedown: (e: MouseEvent) => e.preventDefault(), // marked letters stay marked
+            onclick: () => {
+                if (picker?.anchor === box) return closePicker()
+                closePicker()
+                const { el } = colourPicker({
+                    value: now, alpha, words: { hue: t("hue"), saturation: t("saturation"), brightness: t("brightness"), opacity: t("opacity"), hex: t("hexColour") },
+                    onInput: c => { now = c; box.classList.remove("empty"); box.style.setProperty("--now", c); oninput(c) }
+                })
+                const pop = h("div", { class: "pop picker", role: "dialog", "aria-label": label }, el)
+                document.body.append(pop)
+                place(pop, box)
+                box.setAttribute("aria-expanded", "true")
+                picker = { box: pop, anchor: box, key: "picker" }
+            }
+        })
         return box
+    }
+
+    function closePicker() {
+        picker?.box.remove()
+        picker?.anchor.setAttribute("aria-expanded", "false")
+        picker = null
+    }
+
+    function place(box: HTMLElement, anchor: HTMLElement) {
+        const a = anchor.getBoundingClientRect(), b = box.getBoundingClientRect()
+        box.style.left = Math.max(8, Math.min(a.left, innerWidth - b.width - 8)) + "px"
+        box.style.top = Math.max(8, Math.min(a.bottom + 6, innerHeight - b.height - 8)) + "px"
     }
 
     const saveColours = () => remember("colours", JSON.stringify(myColours))
@@ -205,6 +245,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
     const check = (label: string, checked: boolean, onchange: (v: boolean) => void) => h("label", { class: "row" }, label, h("input", { type: "checkbox", checked, onchange: e => onchange((e.target as HTMLInputElement).checked) }))
 
     function closePopup() {
+        closePicker()
         popup?.box.remove()
         popup?.anchor.setAttribute("aria-expanded", "false")
         popup = null
@@ -216,9 +257,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         if (same) return
         const box = h("div", { class: "pop", role: "dialog" }, content)
         document.body.append(box)
-        const a = anchor.getBoundingClientRect(), b = box.getBoundingClientRect()
-        box.style.left = Math.max(8, Math.min(a.left, innerWidth - b.width - 8)) + "px"
-        box.style.top = Math.max(8, Math.min(a.bottom + 6, innerHeight - b.height - 8)) + "px"
+        place(box, anchor)
         anchor.setAttribute("aria-expanded", "true")
         popup = { box, anchor, key }
     }
@@ -1216,7 +1255,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
                     colorInput(stopLabel(i), s.color, c => {
                         s.color = c
                         commit(false)
-                    }),
+                    }, true),
                     h("input", {
                         class: "num",
                         type: "number",
@@ -1364,11 +1403,17 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
 
     function colorPart() {
         const o = tools.options
+        // The ring sets the opacity of the tool itself, which both colours share.
+        const withOpacity = (c: string) => o.opacity < 1 ? c + Math.round(o.opacity * 255).toString(16).padStart(2, "0") : c
+        const split = (c: string) => {
+            o.opacity = Math.max(.05, c.length > 7 ? parseInt(c.slice(7), 16) / 255 : 1)
+            return c.slice(0, 7)
+        }
         return [
             h("h2", {}, t("colors")),
             h("div", { class: "pair" },
-                h("label", {}, colorInput(t("color1"), o.color1, c => { o.color1 = c }), "1"), button("arrow-left-right", t("swap"), () => { [o.color1, o.color2] = [o.color2, o.color1]; drawPanel() }),
-                h("label", {}, colorInput(t("color2"), o.color2, c => { o.color2 = c }), "2")),
+                h("span", {}, colorInput(t("color1"), withOpacity(o.color1), c => { o.color1 = split(c) }, true), "1"), button("arrow-left-right", t("swap"), () => { [o.color1, o.color2] = [o.color2, o.color1]; drawPanel() }),
+                h("span", {}, colorInput(t("color2"), withOpacity(o.color2), c => { o.color2 = split(c) }, true), "2")),
             palette((c, n) => { (o as unknown as Record<string, string>)["color" + n] = c; drawPanel() }, () => o.color1)
         ]
     }
@@ -1489,6 +1534,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
     function drawBar() {
         const bar = $("bar")!, o = editor.active
         const retouching = tools.name === "clone" || tools.name === "heal" || tools.name === "mask"
+        if (picker && bar.contains(picker.anchor) && live.barFor === (o?.uid ?? "many")) return // its colour is being chosen
         const barKey = o?.uid ?? (retouching ? tools.name : "many")
         // Keep the control that is being used: a slider or colour window must not disappear.
         if (bar.contains(document.activeElement) && document.activeElement!.matches("input, select") && live.barLanguage === language() && live.barFor === barKey && (o || retouching)) return
@@ -1555,7 +1601,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
                     own.length > 0 && h("optgroup", { label: t("myFonts") }, own.map(f => h("option", { value: f, selected: f === now, style: `font-family:"${f}"` }, f))),
                     builtin.map(f => h("option", { value: f, selected: f === now, style: `font-family:"${f}"` }, f))),
                 h("input", { type: "number", min: 4, max: 2000, value: Math.round(o.fontSize), "aria-label": t("fontSize"), title: t("fontSize"), oninput: e => { const v = Number((e.target as HTMLInputElement).value); if (v >= 4) editor.update({ fontSize: Math.min(2000, v) }) } }),
-                colorInput(t("color"), o.fill, c => editor.update({ fill: c })), fillGradient(),
+                colorInput(t("color"), o.fill, c => editor.update({ fill: c }), true), fillGradient(),
                 toggle("bold", t("bold"), "fontWeight", 700, 400), toggle("italic", t("italic"), "fontStyle", "italic", "normal"), toggle("underline", t("underline"), "underline", true, false), toggle("strikethrough", t("strikethrough"), "linethrough", true, false),
                 button("list", t("list"), () => { editor.toggleList(); drawBar() }, { "aria-pressed": String(isList) }),
                 ...[["left", "text-align-start", "alignLeft"], ["center", "text-align-center", "alignCenter"], ["right", "text-align-end", "alignRight"]].map(([v, name, label]) => button(name, t(label), () => { editor.update({ textAlign: v }); drawBar() }, { "aria-pressed": String(o.textAlign === v) })),
@@ -1577,8 +1623,8 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
             if (!drawn && o instanceof FabricImage) parts.push(pop("adjust", "sliders-horizontal", t("adjust"), () => adjustPart(o)))
         } else if (!(o instanceof Group) && !many) {
             const open = o.fill === null || o.shapeId === "line" || o.shapeId === "curve"
-            if (!open) parts.push(colorInput(t("color"), o.fill, c => editor.update({ fill: c })), button("square", t("noBackground"), () => { editor.update({ fill: "transparent", ...(o.stroke ? {} : { stroke: hexOf(o.fill), strokeWidth: 8 }) }); drawBar() }))
-            else parts.push(colorInput(t("color"), o.stroke, c => editor.update({ stroke: c })))
+            if (!open) parts.push(colorInput(t("color"), o.fill, c => editor.update({ fill: c }), true), button("square", t("noBackground"), () => { editor.update({ fill: "transparent", ...(o.stroke ? {} : { stroke: hexOf(o.fill), strokeWidth: 8 }) }); drawBar() }))
+            else parts.push(colorInput(t("color"), o.stroke, c => editor.update({ stroke: c }), true))
             parts.push(fillGradient())
             parts.push(pop("outline", "sliders-horizontal", t("outline"), () => outlinePart(o)))
             if (isClosedShape(o)) parts.push(button("image-plus", t("photoInside"), () => { photoTarget = o; $("photos")!.click() }, { text: true }))
@@ -1803,7 +1849,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
     }
 
     function outlinePart(o: FabricObject) {
-        return [h("div", { class: "row" }, t("outlineColor"), colorInput(t("outlineColor"), o.stroke, c => editor.update({ stroke: c, strokeWidth: o.strokeWidth || Math.max(2, Math.round(editor.page.width * .004)) }))),
+        return [h("div", { class: "row" }, t("outlineColor"), colorInput(t("outlineColor"), o.stroke, c => editor.update({ stroke: c, strokeWidth: o.strokeWidth || Math.max(2, Math.round(editor.page.width * .004)) }), true)),
             slider(t("outlineSize"), o.stroke ? o.strokeWidth : 0, 0, 80, 1, v => editor.update(o.fill === null && !v ? { strokeWidth: 1 } : { strokeWidth: v, stroke: v ? o.stroke || "#16211d" : o.stroke, paintFirst: o instanceof IText ? "stroke" : "fill" }))]
     }
 
@@ -1908,6 +1954,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
 
     // The back button of the Android app: closes one open thing and answers true. False means nothing was open.
     function back(): boolean {
+        if (picker) { closePicker(); return true }
         if (popup) { closePopup(); return true }
         if ((editor.active as IText | undefined)?.isEditing) { (editor.active as IText).exitEditing(); return true }
         if (tools.crop || tools.points || tools.name !== "select" || editor.active) { tools.cancel(); return true }
@@ -1922,6 +1969,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         ? OWN_KEYS.test((e as KeyboardEvent).key ?? "") : (e.target as Element).matches?.("input, select, textarea"))
     addEventListener("keydown", e => {
         if (e.key === "Escape") {
+            if (picker) return closePicker()
             if (popup) return closePopup()
             if (!typing(e)) tools.cancel()
             return
@@ -1941,7 +1989,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         if (mod && e.repeat && (key === "v" || key === "d") && !typing(e)) return e.preventDefault()
         // Space with the pointer on the page moves the view, also when a button or slider was used just before.
         const used = e.target as HTMLElement
-        if (e.key === " " && !mod && !popup && !(editor.active as IText | undefined)?.isEditing && editor.holder.matches(":hover") && used.matches?.("button, summary, input[type=range], input[type=checkbox], input[type=color]")) {
+        if (e.key === " " && !mod && !popup && !picker && !(editor.active as IText | undefined)?.isEditing && editor.holder.matches(":hover") && used.matches?.("button, summary, input[type=range], input[type=checkbox], input[type=color]")) {
             e.preventDefault()
             used.blur()
             tools.panning = true
@@ -1949,7 +1997,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         }
         if (typing(e)) return
         // An open menu has the keyboard: Delete must not hit the item behind it. Undo still works, to try things out in the menu.
-        if (popup && !(mod && (key === "z" || key === "y"))) return
+        if ((popup || picker) && !(mod && (key === "z" || key === "y"))) return
         if (mod && key === "z" && tools.crop) { e.preventDefault(); return tools.cancelCrop() }
         if (mod && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
             e.preventDefault()
@@ -2251,7 +2299,12 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
     })
     $("photos")!.addEventListener("cancel", () => { photoTarget = null })
     $("project")!.addEventListener("change", e => { if ((e.target as HTMLInputElement).files![0]) openProject((e.target as HTMLInputElement).files![0]); (e.target as HTMLInputElement).value = "" })
-    addEventListener("pointerdown", e => { if (popup && !popup.box.contains(e.target as Node) && !popup.anchor.contains(e.target as Node)) closePopup() }, true)
+    addEventListener("pointerdown", e => {
+        const on = e.target as Node
+        if (picker?.box.contains(on)) return
+        if (picker && !picker.anchor.contains(on)) closePicker()
+        if (popup && !popup.box.contains(e.target as Node) && !popup.anchor.contains(e.target as Node)) closePopup()
+    }, true)
     $("holder")!.addEventListener("contextmenu", e => e.preventDefault())
     new ResizeObserver(() => { editor.resize(); drawRulers() }).observe($("holder")!)
 

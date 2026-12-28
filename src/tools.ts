@@ -134,25 +134,43 @@ export class Tools {
     }
 
     // ---- middle mouse button, or one of the two at the side (in the Linux window its program does those): move the view, with any tool and also beside the page ----
+    // Held and dragged it pulls the page along. A single click starts gliding, as in Word: the further the pointer
+    // is from where it was clicked, the faster. Any click, key or turn of the wheel ends it.
     #middleButton(): void {
         const { holder } = this.editor
-        let last: XY | null = null, held = 0
+        let last: XY | null = null, start: XY = { x: 0, y: 0 }, held = 0, far = false, since = 0
+        let glide: { mark: HTMLElement; from: XY; to: XY; then: number } | null = null, swallow = false
         const stop = (e: Event): void => { e.preventDefault(); e.stopPropagation() }
-        const end = (): void => { if (last) { last = null; this.canvas.setCursor(this.handPan ? "grab" : this.canvas.defaultCursor) } }
+        const arrow = (): void => this.canvas.setCursor(this.handPan ? "grab" : this.canvas.defaultCursor)
+        const end = (): void => { if (last) { last = null; arrow() } }
+        const rest = (): void => { if (glide) { glide.mark.remove(); glide = null; arrow() } }
+        const move = (now: number): void => {
+            if (!glide) return
+            const time = Math.min(50, now - glide.then) / 1000
+            glide.then = now
+            const speed = (d: number): number => Math.sign(d) * Math.min(3000, Math.max(0, Math.abs(d) - 12) ** 1.25 * 2.2)
+            const dx = speed(glide.to.x - glide.from.x), dy = speed(glide.to.y - glide.from.y)
+            if (dx || dy) this.editor.panBy(-dx * time, -dy * time)
+            requestAnimationFrame(move)
+        }
         holder.addEventListener("mousedown", e => {
             if (last) return stop(e) // another button meanwhile
             if (![1, 3, 4].includes(e.button)) return
             if (e.buttons & 3) return stop(e) // in the middle of drawing or moving something
             stop(e)
             held = e.button
-            this.middleAt = performance.now()
-            last = { x: e.clientX, y: e.clientY }
+            far = false
+            since = this.middleAt = performance.now()
+            last = start = { x: e.clientX, y: e.clientY }
             this.canvas.setCursor("grabbing")
         }, true)
         addEventListener("mousemove", e => {
+            if (glide) { glide.to = { x: e.clientX, y: e.clientY }; return stop(e) }
             if (!last) return
             stop(e)
             if (!(e.buttons & ({ 1: 4, 3: 8, 4: 16 } as Record<number, number>)[held])) return end() // it was let go outside the window
+            if (!far && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 4) return // a click is never quite still
+            far = true
             this.editor.panBy(e.clientX - last.x, e.clientY - last.y)
             last = { x: e.clientX, y: e.clientY }
         }, true)
@@ -162,8 +180,22 @@ export class Tools {
             if (e.button !== held) return
             this.middleAt = performance.now()
             end()
+            if (held !== 1 || far || this.middleAt - since > 500) return
+            const mark = document.createElement("div")
+            mark.className = "glide"
+            mark.style.left = start.x + "px"
+            mark.style.top = start.y + "px"
+            document.body.append(mark)
+            glide = { mark, from: start, to: start, then: performance.now() }
+            this.canvas.setCursor("all-scroll")
+            requestAnimationFrame(move)
         }, true)
-        addEventListener("blur", end)
+        // The click that ends it does nothing else.
+        addEventListener("pointerdown", e => { swallow = Boolean(glide); if (glide) { rest(); stop(e) } }, true)
+        for (const kind of ["mousedown", "mouseup", "click", "auxclick", "touchstart"]) addEventListener(kind, e => { if (swallow) { this.middleAt = performance.now(); stop(e) } }, { capture: true, passive: false })
+        addEventListener("keydown", e => { if (glide) { rest(); if (e.key === "Escape") stop(e) } }, true)
+        addEventListener("wheel", rest, { capture: true, passive: true })
+        addEventListener("blur", () => { end(); rest() })
         holder.addEventListener("auxclick", e => { if (e.button === 1) stop(e) }, true)
     }
 

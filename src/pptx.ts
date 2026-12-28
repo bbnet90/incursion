@@ -22,7 +22,7 @@ const EMPTY_TREE = '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr
 const FABRIC_LINE = 1.13 // Fabric's height of a line with line height 1
 
 const escape = (text: string): string => text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!)
-const colour = (hex: string, alpha = 1): string => `<a:srgbClr val="${hex.replace("#", "").toUpperCase()}">${alpha < 1 ? `<a:alpha val="${Math.round(alpha * 100000)}"/>` : ""}</a:srgbClr>`
+const colour = (full: string, whole = 1, hex = full.slice(0, 7), alpha = whole * (full.length > 7 ? parseInt(full.slice(7), 16) / 255 : 1)): string => `<a:srgbClr val="${hex.replace("#", "").toUpperCase()}">${alpha < 1 ? `<a:alpha val="${Math.round(alpha * 100000)}"/>` : ""}</a:srgbClr>`
 
 function gradient(blend: Blend, alpha = 1): string {
     const { from, to, direction, angle } = blend, list = blend.stops ?? [{ at: 0, color: from }, { at: 1, color: to }]
