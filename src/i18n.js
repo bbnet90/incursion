@@ -1,5 +1,6 @@
 // All words on the screen. English first; other languages fall back to it.
 const en = {
+    pageShape: "Page shape", otherShape: "Other shape", shapeWrong: "Write the shape like 9:16.", hideMenu: "Hide menu",
     ai: "AI", aiTitle: "Make a design with AI", aiMake: "Make it", aiWorking: "Working… press to stop", aiMade: "Made with AI", aiNone: "Your AI designs will be kept here.",
     aiExample: "For example: a round badge for a tennis club called Ace",
     aiAbout: "Describe a small design and the AI builds it from text and shapes. You can change every part.", aiGetKey: "You need your own OpenRouter key. You can make one for free at openrouter.ai/keys.",
@@ -65,6 +66,7 @@ const en = {
 }
 
 const tr = {
+    pageShape: "Sayfa oranı", otherShape: "Başka oran", shapeWrong: "Oranı 9:16 gibi yaz.", hideMenu: "Menüyü gizle",
     ai: "Yapay zekâ", aiTitle: "Yapay zekâyla tasarım yap", aiMake: "Oluştur", aiWorking: "Çalışıyor… durdurmak için bas", aiMade: "Yapay zekâyla yapılanlar", aiNone: "Yapay zekâ tasarımların burada durur.",
     aiExample: "Örneğin: As adlı tenis kulübü için yuvarlak bir rozet",
     aiAbout: "Küçük bir tasarımı anlat, yapay zekâ yazı ve şekillerle kursun. Her parçasını değiştirebilirsin.", aiGetKey: "Kendi OpenRouter anahtarın gerekir. openrouter.ai/keys adresinde ücretsiz oluşturabilirsin.",

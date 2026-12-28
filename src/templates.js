@@ -5,6 +5,19 @@ export const SIZES = [
     ["Presentation", 1920, 1080], ["Logo", 1000, 1000], ["Business card", 1050, 600]
 ]
 
+// Page shapes, width to height
+export const RATIOS = ["1:1", "4:5", "3:4", "2:3", "9:16", "4:3", "3:2", "16:9"]
+
+// "9:16" -> [1080, 1920]: the short side gets the given length. Also reads 9/16, 9x16 and 1,91:1.
+export function ratioSize(words, short = 1080) {
+    const match = /^\s*(\d+(?:[.,]\d+)?)\s*[:/x×]\s*(\d+(?:[.,]\d+)?)\s*$/i.exec(words)
+    if (!match) return null
+    const [w, h] = match.slice(1).map(v => Number(v.replace(",", ".")))
+    if (!(w > 0 && h > 0) || Math.max(w / h, h / w) > 20) return null
+    const s = Math.min(short / Math.min(w, h), 8000 / Math.max(w, h))
+    return [Math.max(16, Math.round(w * s)), Math.max(16, Math.round(h * s))]
+}
+
 const text = (content, x, y, width, size, fill, font, more = {}) => ({ type: "text", content, x, y, width, size, fill, font, align: "left", ...more })
 const shape = (id, x, y, w, h, fill, more = {}) => ({ type: "shape", id, x, y, w, h, fill, ...more })
 

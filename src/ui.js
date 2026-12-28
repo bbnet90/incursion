@@ -7,7 +7,7 @@ import { SHAPES, shapePath } from "./shapes.js"
 import { fitRect } from "./snap.js"
 import { loadDraft, loadMade, saveDraft, saveMade } from "./store.js"
 import { AI_MODELS, askDesign } from "./ai.js"
-import { DESIGNS, SIZES } from "./templates.js"
+import { DESIGNS, RATIOS, ratioSize, SIZES } from "./templates.js"
 import { BRUSHES, rgba } from "./tools.js"
 
 const PALETTE = ["#000000", "#5f6368", "#b3261e", "#e4572e", "#f5a524", "#ffd21f", "#2e9e5b", "#0b7a5c", "#1677c9", "#1d2a44",
@@ -166,6 +166,7 @@ export function startUI(editor, tools) {
         group.setCoords()
         editor.add(group)
         toast(t("aiPlaced"))
+        foldOnPhone()
     }
 
     async function makeDesign() {
@@ -217,6 +218,7 @@ export function startUI(editor, tools) {
         editor.commit()
         editor.fit()
         if (hadObjects) toast(t("replaceDesign"))
+        foldOnPhone()
     }
 
     function newPage(width, height) {
@@ -231,6 +233,7 @@ export function startUI(editor, tools) {
         editor.commit()
         editor.fit()
         if (hadObjects) toast(t("replaceDesign"))
+        foldOnPhone()
     }
 
     async function addText(kind) {
@@ -457,11 +460,15 @@ export function startUI(editor, tools) {
         if (hidden) editor.resize()
     }
 
+    // On a phone the menu covers half of the page: put it away once something is chosen.
+    const foldOnPhone = () => { if (matchMedia("(max-width: 720px)").matches) showPanel(null) }
+
     const panels = {
         templates: () => [
             h("h2", {}, t("designs")), h("div", { class: "grid" }, thumbnails()),
             h("h2", {}, t("startBlank")),
             h("div", { class: "sizes" }, SIZES.map(([name, w, ht]) => h("button", { type: "button", onclick: () => newPage(w, ht) }, t(name), h("small", {}, `${w} × ${ht}`)))),
+            h("h2", {}, t("pageShape")), ...ratioPart((w, ht) => newPage(w, ht)),
             h("h2", {}, t("customSize")), sizeForm(t("create"), newPage)
         ],
         text: () => [
@@ -551,7 +558,8 @@ export function startUI(editor, tools) {
             h("p", { class: "hint" }, t("layerModeHint")), h("div", { id: "list" }, layerRows())
         ],
         page: () => [
-            h("h2", {}, t("pageSize")), sizeForm(t("done"), (width, height) => editor.setPage({ width, height }), editor.page),
+            h("h2", {}, t("pageShape")), ...ratioPart((w, ht) => { editor.resizePage(w, ht); drawPanel() }, editor.page),
+            h("h2", {}, t("pageSize")), sizeForm(t("done"), (width, height) => { editor.resizePage(width, height); drawPanel() }, editor.page),
             h("h2", {}, t("pageColor")),
             h("div", { class: "row" }, colorInput(t("pageColor"), editor.page.background, c => editor.setPage({ background: c })), h("button", { class: "plain", type: "button", onclick: () => { editor.setPage({ background: null }); drawPanel() } }, t("noBackground"))),
             palette(c => { editor.setPage({ background: c }); drawPanel() }), h("h2", {}, t("helpers")),
@@ -564,8 +572,22 @@ export function startUI(editor, tools) {
         panel.hidden = !state.panel
         if (!state.panel) return
         panel.dataset.name = state.panel
-        panel.replaceChildren(...panels[state.panel]().filter(Boolean))
+        panel.replaceChildren(h("button", { class: "fold", type: "button", "aria-label": t("hideMenu"), onclick: () => showPanel(null) }, svg("chevron-down"), t("hideMenu")), ...panels[state.panel]().filter(Boolean))
         panel.scrollTop = same ? top : 0
+    }
+
+    // Ready page shapes, and a field for any other one. `now` is the page that changes, or nothing for a new page.
+    function ratioPart(action, now = null) {
+        const short = now ? Math.min(now.width, now.height) : 1080
+        const field = h("input", { type: "text", inputmode: "text", placeholder: "21:9", "aria-label": t("otherShape"), size: 6, maxlength: 12 })
+        return [
+            h("div", { class: "grid four" }, RATIOS.map(name => {
+                const [w, ht] = ratioSize(name, short), s = 26 / Math.max(w, ht)
+                return h("button", { class: "tool", type: "button", "aria-pressed": String(Boolean(now) && Math.abs(now.width / now.height - w / ht) < .005), onclick: () => action(w, ht) },
+                    h("span", { class: "shape" }, h("i", { style: `width:${w * s}px;height:${ht * s}px` })), name)
+            })),
+            h("form", { class: "row", onsubmit: e => { e.preventDefault(); const size = ratioSize(field.value, short); size ? action(...size) : toast(t("shapeWrong")) } }, h("span", {}, t("otherShape")), field, h("button", { class: "plain", type: "submit" }, t("done")))
+        ]
     }
 
     function sizeForm(label, action, now = { width: 1200, height: 800 }) {

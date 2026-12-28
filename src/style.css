@@ -19,7 +19,11 @@ button:disabled { opacity: .35; cursor: default; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 svg { width: 20px; height: 20px; flex: none; stroke-width: 1.8; }
 h2 { font-size: 13px; font-weight: 700; margin: 22px 0 10px; }
-h2:first-child { margin-top: 0; }
+h2:first-child, .fold + h2 { margin-top: 0; }
+.fold { display: none; }
+.shape { height: 28px; display: grid; place-items: center; }
+.shape i { border: 2px solid currentColor; border-radius: 3px; }
+.row input[type="text"] { width: 84px; }
 p.hint { color: var(--soft); font-size: 13px; margin: 8px 0; }
 
 #top { flex: none; display: flex; align-items: center; gap: 4px; height: 56px; padding: 0 12px; background: var(--paper); border-bottom: 1px solid var(--line); }
@@ -134,7 +138,8 @@ input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent);
     main { flex-direction: column-reverse; }
     #rail { width: auto; flex-direction: row; border: 0; border-top: 1px solid var(--line); padding: 4px; }
     #rail button { flex: 1; min-width: 58px; }
-    #panel { width: auto; max-height: 38vh; border: 0; border-top: 1px solid var(--line); }
+    #panel { width: auto; max-height: 38vh; border: 0; border-top: 1px solid var(--line); padding-top: 0; }
+    .fold { display: flex; position: sticky; top: 0; z-index: 2; align-items: center; justify-content: center; gap: 6px; width: 100%; height: 34px; margin-bottom: 8px; border-radius: 0; background: var(--paper); color: var(--soft); font-size: 13px; }
     #top .brand, #top .title { display: none; }
     #top { justify-content: space-between; gap: 0; }
     #top .icon { padding: 0 5px; min-width: 32px; }

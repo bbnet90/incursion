@@ -184,7 +184,7 @@ export class Editor extends EventTarget {
     }
 
     fit() {
-        const c = this.canvas, pad = Math.min(56, c.width * .06)
+        const c = this.canvas, pad = Math.min(18, c.width * .025)
         const z = Math.min((c.width - pad * 2) / this.page.width, (c.height - pad * 2) / this.page.height)
         c.setViewportTransform([z, 0, 0, z, (c.width - this.page.width * z) / 2, (c.height - this.page.height * z) / 2])
         this.emit("view")
@@ -700,6 +700,17 @@ export class Editor extends EventTarget {
         this.cursor = -1
         this.commit()
         this.fit()
+    }
+
+    // The design stays in the middle of the new page.
+    resizePage(width, height) {
+        const dx = (width - this.page.width) / 2, dy = (height - this.page.height) / 2
+        if (!dx && !dy) return
+        this.canvas.discardActiveObject()
+        for (const o of this.objects) { o.set({ left: o.left + dx, top: o.top + dy }); o.setCoords() }
+        Object.assign(this.page, { width, height })
+        this.fit()
+        this.commit()
     }
 
     setPage(props) {

@@ -136,3 +136,11 @@ test("AI answers are checked before they are used", async () => {
     assert.deepEqual([d.items[2].content, d.items[2].x, d.items[2].font, d.items[2].align], ["Hi\nyou", 20, "Poppins", "left"])
     for (const bad of ["", "no", "{}", '{"items":[]}', '{"items":[{"type":"image","src":"http://x"}]}', null]) assert.throws(() => parseDesign(bad), /answer/)
 })
+
+test("page shapes in any form", async () => {
+    const { ratioSize, RATIOS } = await import("../src/templates.js")
+    assert.deepEqual(["9:16", "3:4", "16/9", " 1,5 x 1 ", "1:1"].map(r => ratioSize(r)), [[1080, 1920], [1080, 1440], [1920, 1080], [1620, 1080], [1080, 1080]])
+    assert.deepEqual(ratioSize("3:4", 600), [600, 800])
+    for (const bad of ["", "9", "0:4", "a:b", "1:500", "-3:4"]) assert.equal(ratioSize(bad), null, bad)
+    assert.ok(RATIOS.every(r => ratioSize(r)))
+})
