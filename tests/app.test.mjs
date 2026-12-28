@@ -1768,3 +1768,318 @@ test("rulers and guides: drag from ruler, snap, undo, reload, not in PNG, drop b
     assert.deepEqual(cleaned.y, [])
     clean()
 })
+
+// ---- retouching: clone stamp, spot healing, layer mask, detailed colours ----
+test("clone stamp: needs source, copies pixels including turned/scaled photo, keeps transparency and gives one undo step", async () => {
+    const src = await png(200, 200, "g.fillStyle='#ff0000';g.fillRect(0,0,100,200);g.fillStyle='#0000ff';g.fillRect(100,0,100,140)")
+    await run(async src => {
+        const o = await studio.editor.image(src, { left: 300, top: 300 })
+        studio.editor.add(o)
+    }, src)
+    // Start clone from Retouch popup
+    await page.locator("#bar").getByRole("button", { name: "Retouch" }).click()
+    await page.locator(".pop").getByRole("button", { name: "Clone stamp" }).click()
+    // Painting without a source shows a hint and changes nothing
+    const beforeSteps = await run(() => studio.editor.cursor)
+    await drag([[450, 350], [460, 360]])
+    await page.locator("#toast", { hasText: "Pick source" }).waitFor()
+    assert.equal(await run(() => studio.editor.cursor), beforeSteps)
+    assert.deepEqual(await pixel(450, 350), [0, 0, 255, 255])
+    // Set source with Alt+click on the red half, then paint on the blue half
+    await page.keyboard.down("Alt")
+    await click(350, 350)
+    await page.keyboard.up("Alt")
+    await run(() => { studio.tools.options.size = 40 })
+    await drag([[450, 350], [460, 350]])
+    await settle()
+    const cloned = await pixel(450, 350)
+    assert.ok(cloned[0] > 240 && cloned[2] < 15, String(cloned))
+    assert.equal(await run(() => studio.editor.cursor), beforeSteps + 1, "one undo step per stroke")
+    // Transparent bottom-right stays transparent
+    assert.equal((await pixel(450, 470, { transparent: true }))[3], 0)
+    await drag([[450, 470], [460, 470]])
+    await settle()
+    assert.equal((await pixel(450, 470, { transparent: true }))[3], 0)
+    // Undo brings blue back
+    await page.keyboard.press("Control+z")
+    await settle()
+    await page.keyboard.press("Control+z")
+    await settle()
+    assert.deepEqual(await pixel(450, 350), [0, 0, 255, 255])
+    // Esc exits clone tool
+    await page.keyboard.press("Escape")
+    assert.equal(await run(() => studio.tools.name), "select")
+    // Turned (90°) and scaled (2×) photo using Pick source button
+    await run(async src => {
+        const { editor, tools } = studio
+        editor.canvas.remove(...editor.objects)
+        const o = await editor.image(src, { left: 700, top: 200, angle: 90, scaleX: 2, scaleY: 2 })
+        editor.add(o)
+        tools.startRetouch("clone", o)
+        tools.options.size = 50
+    }, src)
+    // At angle 90°, scale 2, left 700, top 200: photo covers x 300..700, y 200..600; top half red (y<400), bottom half blue (y>400)
+    assert.deepEqual(await pixel(500, 300), [255, 0, 0, 255])
+    assert.deepEqual(await pixel(500, 500), [0, 0, 255, 255])
+    await page.locator("#bar").getByRole("button", { name: "Pick source" }).click()
+    await click(500, 300)
+    await drag([[500, 500], [500, 510]])
+    await settle()
+    const turned = await pixel(500, 500)
+    assert.ok(turned[0] > 240 && turned[2] < 15, String(turned))
+    clean()
+})
+
+test("spot healing removes a dark dot on a smooth gradient within 12 levels and is deterministic", async () => {
+    const cleanSrc = await png(240, 240, "const gr=g.createLinearGradient(0,0,240,240);gr.addColorStop(0,'#4060a0');gr.addColorStop(1,'#c0d090');g.fillStyle=gr;g.fillRect(0,0,240,240)")
+    const dotSrc = await png(240, 240, "const gr=g.createLinearGradient(0,0,240,240);gr.addColorStop(0,'#4060a0');gr.addColorStop(1,'#c0d090');g.fillStyle=gr;g.fillRect(0,0,240,240);g.fillStyle='#101010';g.beginPath();g.arc(120,120,10,0,Math.PI*2);g.fill()")
+    const healOnce = async () => {
+        await run(async src => {
+            const { editor, tools } = studio
+            editor.canvas.remove(...editor.objects)
+            const o = await editor.image(src, { left: 200, top: 200 })
+            editor.add(o)
+            tools.startRetouch("heal", o)
+            tools.options.size = 34
+        }, dotSrc)
+        await click(320, 320)
+        await settle()
+        return run(() => [...studio.editor.render().getContext("2d").getImageData(280, 280, 80, 80).data])
+    }
+    const first = await healOnce()
+    const second = await healOnce()
+    assert.deepEqual(first, second, "deterministic output")
+    const reference = await run(async src => {
+        const { editor } = studio
+        editor.canvas.remove(...editor.objects)
+        editor.add(await editor.image(src, { left: 200, top: 200 }))
+        return [...editor.render().getContext("2d").getImageData(280, 280, 80, 80).data]
+    }, cleanSrc)
+    let maxDiff = 0
+    for (let i = 0; i < first.length; i += 4) {
+        for (let c = 0; c < 3; c++) {
+            const d = Math.abs(first[i + c] - reference[i + c])
+            if (d > maxDiff) maxDiff = d
+        }
+    }
+    assert.ok(maxDiff <= 12, `max channel diff ${maxDiff}`)
+    clean()
+})
+
+test("layer mask: hide, show again exact pixels, undo, reload, crop, second page, project file, PNG, SVG, retouch preserves mask, unknown maskId dropped", async () => {
+    const src = await png(300, 200, "g.fillStyle='#cc3355';g.fillRect(0,0,150,200);g.fillStyle='#2288aa';g.fillRect(150,0,150,200)")
+    await run(async src => {
+        studio.editor.add(await studio.editor.image(src, { left: 200, top: 200 }))
+    }, src)
+    const origRed = await pixel(270, 300)
+    // Open Mask popup and hide part of the red half
+    await page.locator("#bar").getByRole("button", { name: "Mask" }).click()
+    await page.locator(".pop").getByRole("button", { name: "Hide" }).click()
+    await run(() => { studio.tools.options.size = 60; studio.tools.options.maskSoftness = 0 })
+    await drag([[270, 300], [280, 300]])
+    await settle()
+    // Hidden part shows the white page background
+    assert.deepEqual(await pixel(270, 300), [255, 255, 255, 255])
+    assert.deepEqual(await pixel(420, 300), [34, 136, 170, 255])
+    const maskId = await run(() => studio.editor.objects[0].maskId)
+    assert.ok(typeof maskId === "string" && maskId.length > 0)
+    // Undo brings back the photo whole
+    await page.keyboard.press("Control+z")
+    await settle()
+    assert.deepEqual(await pixel(270, 300), origRed)
+    await page.keyboard.press("Control+y")
+    await settle()
+    assert.deepEqual(await pixel(270, 300), [255, 255, 255, 255])
+    // SVG includes masked image with transparent hidden area
+    const svgHidden = await run(async () => {
+        const i = new Image()
+        i.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(studio.editor.toSVG(true))
+        await i.decode()
+        const c = document.createElement("canvas"); c.width = c.height = 1080
+        const g = c.getContext("2d"); g.drawImage(i, 0, 0)
+        return [...g.getImageData(270, 300, 1, 1).data]
+    })
+    assert.equal(svgHidden[3], 0, "hidden area transparent in SVG")
+    // Survives reload and project file
+    await page.waitForTimeout(1100)
+    await page.reload()
+    await page.waitForSelector("html[data-ready]")
+    assert.deepEqual(await pixel(270, 300), [255, 255, 255, 255])
+    const saved = await run(() => studio.editor.project())
+    assert.ok(saved.assets[saved.objects[0].maskId], "mask asset saved in project")
+    // Second page export (renderPage) keeps mask
+    await run(() => studio.editor.addPage())
+    const page0Px = await run(async () => {
+        const el = await studio.editor.renderPage(0)
+        return [...el.getContext("2d").getImageData(270, 300, 1, 1).data]
+    })
+    assert.deepEqual(page0Px, [255, 255, 255, 255])
+    await run(() => studio.editor.goTo(0))
+    // PNG download has transparent hidden pixel when transparent bg is checked
+    await page.locator("#top .main").click()
+    await page.getByLabel("See-through background").check()
+    const [d] = await Promise.all([page.waitForEvent("download"), page.locator(".pop .main").click()])
+    const pngData = "data:image/png;base64," + (await readFile(await d.path())).toString("base64")
+    const pngAlpha = await run(async src => {
+        const i = new Image(); i.src = src; await i.decode()
+        const c = document.createElement("canvas"); c.width = i.width; c.height = i.height
+        const g = c.getContext("2d"); g.drawImage(i, 0, 0)
+        return g.getImageData(270, 300, 1, 1).data[3]
+    }, pngData)
+    assert.equal(pngAlpha, 0)
+    // Crop keeps mask aligned to the original picture
+    await run(() => studio.tools.startCrop(studio.editor.objects[0]))
+    await drag([[500, 300], [450, 300]])
+    await page.keyboard.press("Enter")
+    await settle()
+    assert.deepEqual(await pixel(270, 300), [255, 255, 255, 255])
+    assert.deepEqual(await pixel(420, 300), [34, 136, 170, 255])
+    // Clone/retouch keeps the mask
+    await run(() => {
+        const o = studio.editor.objects[0]
+        studio.tools.startRetouch("clone", o)
+        studio.tools.options.size = 20
+    })
+    await page.keyboard.down("Alt"); await click(420, 300); await page.keyboard.up("Alt")
+    await drag([[360, 300], [365, 300]])
+    await settle()
+    assert.ok(Boolean(await run(() => studio.editor.objects[0].maskId)), "mask kept after clone")
+    assert.deepEqual(await pixel(270, 300), [255, 255, 255, 255])
+    // Eraser on masked photo keeps the mask
+    await use("erase", { size: 30, eraseAll: true })
+    await drag([[400, 220], [400, 250]])
+    await settle()
+    assert.ok(Boolean(await run(() => studio.editor.objects[0].maskId)), "mask kept after erase")
+    // Show again brings back exact original pixels
+    await run(saved => studio.editor.open(saved), saved)
+    await page.waitForFunction(() => studio.editor.objects.length === 1)
+    await run(() => {
+        const o = studio.editor.objects[0]
+        studio.tools.startMask(o, "show")
+        studio.tools.options.size = 80
+        studio.tools.options.maskSoftness = 0
+    })
+    await drag([[270, 300], [280, 300]])
+    await settle()
+    assert.deepEqual(await pixel(270, 300), origRed)
+    // Unknown maskId in a project file is dropped and photo is shown whole
+    const dropped = await run(async saved => {
+        const copy = structuredClone(saved)
+        copy.objects[0].maskId = "does-not-exist"
+        await studio.editor.open(copy)
+        return { maskId: studio.editor.objects[0].maskId, px: [...studio.editor.render().getContext("2d").getImageData(270, 300, 1, 1).data] }
+    }, saved)
+    assert.equal(dropped.maskId, undefined)
+    assert.deepEqual(dropped.px, origRed)
+    clean()
+})
+
+test("detailed colours: black point, curve and temperature shift pixels right, survive reload, bad values become 0, reset keeps look", async () => {
+    const src = await png(120, 120, "g.fillStyle='#808080';g.fillRect(0,0,120,120)")
+    await run(async src => { studio.editor.add(await studio.editor.image(src, { left: 100, top: 100 })) }, src)
+    const base = await pixel(160, 160)
+    await page.locator("#bar").getByRole("button", { name: "Adjust" }).click()
+    // "More" starts closed
+    assert.equal(await page.locator(".pop details.more-adjust").getAttribute("open"), null)
+    await page.locator(".pop details.more-adjust summary").click()
+    // Positive black point darkens mid-grey
+    await page.locator(".pop").getByRole("slider", { name: "Black point" }).fill("50")
+    await settle()
+    const darkPx = await pixel(160, 160)
+    assert.ok(darkPx[0] < base[0], `${darkPx} < ${base}`)
+    // Positive temperature warms (R > B)
+    await page.locator(".pop").getByRole("slider", { name: "Temperature" }).fill("60")
+    await settle()
+    const warmPx = await pixel(160, 160)
+    assert.ok(warmPx[0] > warmPx[2], String(warmPx))
+    // Curve middle point adjusted via keyboard ArrowUp brightens pixels
+    const beforeCurve = await pixel(160, 160)
+    const midPt = page.locator(".pop .curve-pt").nth(1)
+    await midPt.focus()
+    for (let i = 0; i < 4; i++) await page.keyboard.press("ArrowUp")
+    await settle()
+    const afterCurve = await pixel(160, 160)
+    assert.ok(afterCurve[0] > beforeCurve[0], `${afterCurve} > ${beforeCurve}`)
+    // Select a look, then verify reload preserves everything
+    await page.locator(".pop .look", { hasText: "Cool" }).click()
+    await settle()
+    const expected = await run(() => studio.editor.adjustments(studio.editor.objects[0]))
+    await page.waitForTimeout(1100)
+    await page.reload()
+    await page.waitForSelector("html[data-ready]")
+    const reloaded = await run(() => studio.editor.adjustments(studio.editor.objects[0]))
+    assert.equal(reloaded.look, "cool")
+    assert.ok(Math.abs(reloaded.blacks - expected.blacks) < 0.01)
+    assert.ok(Math.abs(reloaded.temperature - expected.temperature) < 0.01)
+    assert.ok(Math.abs(reloaded.curve[1] - expected.curve[1]) < 0.01)
+    // Every filter at once looks the same after the file is opened again
+    const same = await run(async () => {
+        const e = studio.editor, look = () => [...e.render().getContext("2d").getImageData(160, 160, 1, 1).data].join()
+        e.select([e.objects[0]])
+        e.adjust({ hue: .3, sharpness: .5, blur: .1, contrast: .2 }); e.flushAdjust(); e.commit()
+        const before = look()
+        await e.open(await e.project())
+        const after = look()
+        e.select([e.objects[0]])
+        return [before, after]
+    })
+    assert.equal(same[0], same[1])
+    // Reset clears sliders and curve while keeping the look
+    await page.locator("#bar").getByRole("button", { name: "Adjust" }).click()
+    await page.locator(".pop").getByRole("button", { name: "Reset" }).click()
+    await settle()
+    const afterReset = await run(() => studio.editor.adjustments(studio.editor.objects[0]))
+    assert.equal(afterReset.look, "cool")
+    assert.equal(afterReset.blacks, 0)
+    assert.equal(afterReset.temperature, 0)
+    assert.deepEqual(afterReset.curve, [0.25, 0.5, 0.75])
+    // Invalid values in a project file become 0 / default curve
+    const sanitized = await run(async () => {
+        const p = await studio.editor.project()
+        p.objects[0].temperature = 99
+        p.objects[0].sharpness = -2
+        p.objects[0].filters = [
+            { type: "HueRotation", rotation: 5 },
+            { type: "Tone", blacks: 3, whites: NaN, midtones: "bad", shadows: -9, highlights: Infinity, curve: [2, -1, "x"] },
+        ]
+        await studio.editor.open(p)
+        return studio.editor.adjustments(studio.editor.objects[0])
+    })
+    assert.equal(sanitized.temperature, 0)
+    assert.equal(sanitized.sharpness, 0)
+    assert.equal(sanitized.hue, 0)
+    assert.equal(sanitized.blacks, 0)
+    assert.equal(sanitized.whites, 0)
+    assert.equal(sanitized.midtones, 0)
+    assert.equal(sanitized.shadows, 0)
+    assert.equal(sanitized.highlights, 0)
+    assert.deepEqual(sanitized.curve, [0.25, 0.5, 0.75])
+    clean()
+})
+
+test("a 4000x3000 photo: one clone stroke with 20 moves finishes under 1500 ms", async () => {
+    await run(() => {
+        const { editor, tools } = studio
+        const c = document.createElement("canvas"); c.width = 4000; c.height = 3000
+        const g = c.getContext("2d")
+        g.fillStyle = "#ff0000"; g.fillRect(0, 0, 2000, 3000)
+        g.fillStyle = "#0000ff"; g.fillRect(2000, 0, 2000, 3000)
+        const photo = editor.imageFromCanvas(c, { left: 0, top: 0, scaleX: 1080 / 4000, scaleY: 1080 / 4000 })
+        editor.add(photo)
+        tools.startRetouch("clone", photo)
+        tools.options.size = 40
+    })
+    await page.keyboard.down("Alt"); await click(200, 300); await page.keyboard.up("Alt")
+    const start = Date.now()
+    await page.mouse.move(...await at(700, 300))
+    await page.mouse.down()
+    for (let i = 1; i <= 20; i++) {
+        await page.mouse.move(...await at(700 + i * 8, 300 + Math.sin(i) * 10))
+    }
+    await page.mouse.up()
+    const elapsed = Date.now() - start
+    assert.ok(elapsed < 1500, `clone stroke took ${elapsed} ms`)
+    const px = await pixel(700, 300)
+    assert.ok(px[0] > 230 && px[2] < 25, String(px))
+    clean()
+})

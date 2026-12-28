@@ -11,7 +11,7 @@ export interface XY { x: number; y: number }
 export interface Box extends XY { w: number; h: number }
 
 /** One object as it is written to a project file. */
-export interface ObjectData { type?: string; assetId?: string; src?: string; fontFamily?: string; objects?: ObjectData[]; [key: string]: unknown }
+export interface ObjectData { type?: string; assetId?: string; maskId?: string; temperature?: number; sharpness?: number; src?: string; fontFamily?: string; objects?: ObjectData[]; [key: string]: unknown }
 export interface State { page: Page; objects: ObjectData[] }
 export interface Step { pages: State[]; index: number }
 export interface Project extends State { app: string; format: number; title: string; assets: Record<string, string>; fonts?: Record<string, string>; more?: State[] }
@@ -26,10 +26,11 @@ export interface Made { id: string; prompt: string; design: Design }
 /** A design in the My designs list. */
 export interface Card { id: string; title: string; width: number; height: number; time: number; picture: string; pages?: number }
 
-export type ToolName = "select" | "lasso" | "erase" | "fill" | "pick" | "text" | "pan" | "zoom" | "draw" | "shape" | "polygon"
+export type ToolName = "select" | "lasso" | "erase" | "fill" | "pick" | "text" | "pan" | "zoom" | "draw" | "shape" | "polygon" | "clone" | "heal" | "mask"
 export interface ToolOptions {
     brush: string; size: number; color1: string; color2: string; opacity: number
     shape: string; outline: boolean; fill: boolean; tolerance: number; eraseAll: boolean
+    maskMode: "hide" | "show"; maskSoftness: number
 }
 
 export type AnyObject = FabricObject
@@ -42,11 +43,14 @@ declare module "fabric" {
         kind?: string
         shapeId?: string
         assetId?: string
+        maskId?: string
         userLocked?: boolean
         radius?: number
         frame?: string
         look?: string
         curve?: number
         boxWidth?: number
+        temperature?: number
+        sharpness?: number
     }
 }

@@ -8,6 +8,8 @@ import type { Guide, Rect } from "./snap.ts"
 import { exportOwnFonts, importOwnFonts } from "./fonts.ts"
 import { pageSVG, paintPage, safeBackground } from "./gradient.ts"
 import { Photo, dataURL, encode, setPhotoLookup } from "./pictures.ts"
+import { DEFAULT_CURVE, isDefaultCurve, safeCurve, safeNum, sharpenMatrix, temperatureMatrix, Tone } from "./tone.ts"
+import type { Curve } from "./tone.ts"
 import { SHAPES, shapePath } from "./shapes.ts"
 import { alignRects, distributeRects, snapAngle, snapRect } from "./snap.ts"
 
@@ -32,13 +34,13 @@ Object.assign(FabricObject.ownDefaults, {
 })
 
 // Own fields that must survive saving, undo and copying.
-const EXTRA = ["uid", "name", "kind", "shapeId", "assetId", "userLocked", "radius", "frame", "look", "curve", "boxWidth"]
+const EXTRA = ["uid", "name", "kind", "shapeId", "assetId", "maskId", "userLocked", "radius", "frame", "look", "curve", "boxWidth", "temperature", "sharpness"]
 FabricObject.customProperties = EXTRA
 
 const MAX_GUIDES = 50
 const MAX_ARC = (340 * Math.PI) / 180 // nearly a full circle with a small gap so ends do not collide
 
-export const safeCurve = (v: unknown): number =>
+export const safeBend = (v: unknown): number =>
     typeof v === "number" && Number.isInteger(v) && v >= -100 && v <= 100 ? v : 0
 
 function safeGuides(raw: unknown, width: number, height: number): PageGuides | undefined {
@@ -113,7 +115,7 @@ export class CurvedText extends Textbox {
 
     constructor(text: string, options?: ConstructorParameters<typeof Textbox>[1]) {
         super(text, options)
-        this.curve = safeCurve(this.curve)
+        this.curve = safeBend(this.curve)
     }
 
     isCurved(): boolean {
@@ -176,7 +178,7 @@ export class CurvedText extends Textbox {
 
     override initDimensions(): void {
         if (!this.initialized) return
-        this.curve = safeCurve(this.curve)
+        this.curve = safeBend(this.curve)
         if (!this.isCurved()) {
             if (this.path) this.path = undefined
             super.initDimensions()
@@ -202,7 +204,7 @@ export class CurvedText extends Textbox {
     // Not a #private method: Fabric calls initDimensions from its own constructor, before those exist.
     _rebuildArc(keepCenter: boolean): void {
         if (this._rebuildingArc) return
-        const curve = safeCurve(this.curve)
+        const curve = safeBend(this.curve)
         this.curve = curve
         if (!curve || this.isEditing) return
         if (typeof this.boxWidth !== "number" || !Number.isFinite(this.boxWidth) || this.boxWidth <= 0) {
@@ -244,7 +246,7 @@ export class CurvedText extends Textbox {
 
     setCurve(value: number): void {
         const next = Math.max(-100, Math.min(100, Math.round(Number.isFinite(value) ? value : 0)))
-        const prev = safeCurve(this.curve)
+        const prev = safeBend(this.curve)
         if (next === prev) return
         const center = this.getCenterPoint()
         if (!prev && next) this.boxWidth = this.width
@@ -471,7 +473,11 @@ class OffscreenPage extends StaticCanvas {
 }
 
 export type { PageCanvas }
-export interface Adjustments { brightness: number; contrast: number; saturation: number; blur: number; grayscale: boolean; look: LookId }
+export interface Adjustments {
+    brightness: number; contrast: number; saturation: number; blur: number; grayscale: boolean; look: LookId
+    temperature: number; hue: number; shadows: number; highlights: number
+    blacks: number; whites: number; midtones: number; sharpness: number; curve: Curve
+}
 
 export class Editor extends EventTarget {
     declare holder: HTMLElement
@@ -716,12 +722,76 @@ export class Editor extends EventTarget {
         return new Photo(element, { width, height, assetId: this.keepAsset(src), kind: "image", ...props } as Partial<ImageProps>)
     }
 
-    // Puts a drawn canvas on the page immediately and encodes its PNG in the background.
-    imageFromCanvas(el: HTMLCanvasElement, props: Record<string, unknown> = {}): Photo {
+    keepCanvas(el: HTMLCanvasElement): string {
         const id = newId()
         this.canvases.set(id, el)
         this.#encode(id, el)
+        return id
+    }
+
+    // Puts a drawn canvas on the page immediately and encodes its PNG in the background.
+    imageFromCanvas(el: HTMLCanvasElement, props: Record<string, unknown> = {}): Photo {
+        const id = this.keepCanvas(el)
         return new Photo(el, { width: el.width, height: el.height, assetId: id, kind: "image", ...props } as Partial<ImageProps>)
+    }
+
+    // Replaces a photo's pixels while keeping its placement, crop, mask, frame, filters and look.
+    replacePhotoCanvas(target: Photo, el: HTMLCanvasElement): void {
+        const index = this.objects.indexOf(target)
+        if (index < 0) return // undone while the stroke was still being made
+        this.flushAdjust()
+        const id = this.keepCanvas(el)
+        const next = new Photo(el, {
+            uid: target.uid,
+            name: target.name,
+            userLocked: target.userLocked,
+            kind: target.kind || "image",
+            assetId: id,
+            maskId: target.maskId,
+            width: target.width,
+            height: target.height,
+            cropX: target.cropX,
+            cropY: target.cropY,
+            left: target.left,
+            top: target.top,
+            scaleX: target.scaleX,
+            scaleY: target.scaleY,
+            angle: target.angle,
+            flipX: target.flipX,
+            flipY: target.flipY,
+            skewX: target.skewX,
+            skewY: target.skewY,
+            originX: target.originX,
+            originY: target.originY,
+            opacity: target.opacity,
+            globalCompositeOperation: target.globalCompositeOperation,
+            shadow: target.shadow,
+            stroke: target.stroke,
+            strokeWidth: target.strokeWidth,
+            radius: target.radius,
+            frame: target.frame,
+            look: target.look,
+            temperature: target.temperature,
+            sharpness: target.sharpness,
+            filters: target.filters ? [...target.filters] : [],
+            imageSmoothing: target.imageSmoothing,
+        } as Partial<ImageProps>)
+        if (target._maskEl) next.setMask(target._maskEl)
+        if (isFrame(next.frame) || next.radius) this.applyRadius(next)
+        this.canvas.remove(target)
+        this.canvas.insertAt(index, next)
+        this.applyLock(next)
+        this.canvas.requestRenderAll()
+        this.commit()
+    }
+
+    removeMask(target: FabricObject | undefined = this.active): void {
+        if (!(target instanceof Photo) || !target.maskId) return
+        target.maskId = undefined
+        target.setMask(undefined)
+        this.canvas.requestRenderAll()
+        this.commit()
+        this.emit("selection")
     }
 
     // WebKit copies a big canvas for every frame, but not a loaded picture: put that in its place when it is ready.
@@ -732,7 +802,9 @@ export class Editor extends EventTarget {
         this.canvases.delete(id)
         const visit = (o: FabricObject): void => {
             if (o instanceof Group) o.getObjects().forEach(visit)
-            if (!(o instanceof Photo) || o.assetId !== id || o.getElement() !== el && !o.filters?.length) return
+            if (!(o instanceof Photo)) return
+            if (o.maskId === id && o._maskEl === el) o.setMask(image)
+            if (o.assetId !== id || o.getElement() !== el && !o.filters?.length) return
             if (o === this.adjustTarget) this.flushAdjust()
             o.setElement(image, { width: o.width, height: o.height })
             o.dirty = true
@@ -1055,13 +1127,31 @@ export class Editor extends EventTarget {
         if (this.adjustTarget && this.adjustTarget !== o) this.flushAdjust()
         const now = { ...this.adjustments(o), ...values }
         const look = isLook(now.look) ? now.look : "none"
+        const temperature = safeNum(now.temperature, -1, 1, 0)
+        const hue = safeNum(now.hue, -1, 1, 0)
+        const sharpness = safeNum(now.sharpness, 0, 1, 0)
+        const curve = safeCurve(now.curve)
         o.look = look === "none" ? undefined : look
+        o.temperature = temperature || undefined
+        o.sharpness = sharpness || undefined
+        const tone = new Tone({
+            blacks: safeNum(now.blacks, -1, 1, 0),
+            whites: safeNum(now.whites, -1, 1, 0),
+            midtones: safeNum(now.midtones, -1, 1, 0),
+            shadows: safeNum(now.shadows, -1, 1, 0),
+            highlights: safeNum(now.highlights, -1, 1, 0),
+            curve,
+        })
         const matrix = LOOKS[look]
         o.filters = [
             now.brightness && new filters.Brightness({ brightness: now.brightness }),
             now.contrast && new filters.Contrast({ contrast: now.contrast }),
             now.saturation && new filters.Saturation({ saturation: now.saturation }),
+            temperature && new filters.ColorMatrix({ matrix: temperatureMatrix(temperature) }),
+            hue && new filters.HueRotation({ rotation: hue }),
+            !tone.isNeutralState() && tone,
             now.blur && new filters.Blur({ blur: now.blur }),
+            sharpness && new filters.Convolute({ opaque: false, matrix: sharpenMatrix(sharpness) }),
             now.grayscale && new filters.Grayscale(),
             matrix && new filters.ColorMatrix({ matrix })
         ].filter(Boolean) as filters.BaseFilter<string>[]
@@ -1092,13 +1182,30 @@ export class Editor extends EventTarget {
     }
 
     adjustments(o: FabricImage): Adjustments {
-        const out: Adjustments = { brightness: 0, contrast: 0, saturation: 0, blur: 0, grayscale: false, look: isLook(o.look) ? o.look : "none" }
+        const out: Adjustments = {
+            brightness: 0, contrast: 0, saturation: 0, blur: 0, grayscale: false,
+            look: isLook(o.look) ? o.look : "none",
+            temperature: safeNum(o.temperature, -1, 1, 0),
+            hue: 0, shadows: 0, highlights: 0, blacks: 0, whites: 0, midtones: 0,
+            sharpness: safeNum(o.sharpness, 0, 1, 0),
+            curve: [...DEFAULT_CURVE],
+        }
         for (const f of o.filters ?? []) {
             const key = f.type.toLowerCase()
             if (key === "brightness" || key === "contrast" || key === "saturation" || key === "blur") {
                 out[key] = (f as unknown as Record<string, number>)[key]
             } else if (key === "grayscale") {
                 out.grayscale = true
+            } else if (key === "huerotation") {
+                out.hue = safeNum((f as unknown as Record<string, unknown>).rotation, -1, 1, 0)
+            } else if (key === "tone") {
+                const tf = f as Tone
+                out.blacks = safeNum(tf.blacks, -1, 1, 0)
+                out.whites = safeNum(tf.whites, -1, 1, 0)
+                out.midtones = safeNum(tf.midtones, -1, 1, 0)
+                out.shadows = safeNum(tf.shadows, -1, 1, 0)
+                out.highlights = safeNum(tf.highlights, -1, 1, 0)
+                out.curve = safeCurve(tf.curve)
             }
         }
         return out
@@ -1273,10 +1380,12 @@ export class Editor extends EventTarget {
         const onPage = new Set<string>()
         const visitObject = (o: FabricObject): void => {
             if (o.assetId) onPage.add(o.assetId)
+            if (o.maskId) onPage.add(o.maskId)
             if (o instanceof Group) o.getObjects().forEach(visitObject)
         }
         const visitData = (data: ObjectData): void => {
             if (data.assetId) onPage.add(data.assetId)
+            if (data.maskId) onPage.add(data.maskId)
             data.objects?.forEach(visitData)
         }
         this.objects.forEach(visitObject)
@@ -1299,7 +1408,11 @@ export class Editor extends EventTarget {
     // Forget photos that no undo step and no copy needs any more.
     #dropUnusedAssets(): void {
         const used = new Set<string>()
-        const visit = (data: ObjectData): void => { if (data.assetId) used.add(data.assetId); data.objects?.forEach(visit) }
+        const visit = (data: ObjectData): void => {
+            if (data.assetId) used.add(data.assetId)
+            if (data.maskId) used.add(data.maskId)
+            data.objects?.forEach(visit)
+        }
         this.history.forEach(step => step.pages.forEach(state => state.objects.forEach(visit)))
         this.pages.forEach(state => state.objects.forEach(visit))
         this.clipboard?.forEach(visit)
@@ -1481,7 +1594,11 @@ export class Editor extends EventTarget {
         const live = this.snapshot()
         const pages = this.pages.length ? this.pages.map((p, i) => i === this.pageIndex ? live : p) : [live]
         const title = this.title ?? "", used = new Set<string>()
-        const visit = (data: ObjectData): void => { if (data.assetId) used.add(data.assetId); data.objects?.forEach(visit) }
+        const visit = (data: ObjectData): void => {
+            if (data.assetId) used.add(data.assetId)
+            if (data.maskId) used.add(data.maskId)
+            data.objects?.forEach(visit)
+        }
         pages.forEach(p => p.objects.forEach(visit))
         const fonts = includeFonts ? exportOwnFonts(collectFontFamilies(pages)) : {}
         const ready: Record<string, string> = {}
@@ -1522,14 +1639,55 @@ export class Editor extends EventTarget {
             const { src, ...rest } = data
             if (rest.globalCompositeOperation !== undefined) rest.globalCompositeOperation = safeBlend(rest.globalCompositeOperation)
             if (rest.type === "Image") {
+                if (rest.maskId !== undefined && (typeof rest.maskId !== "string" || !incoming.has(rest.maskId))) delete rest.maskId
                 if (rest.frame !== undefined && !isFrame(rest.frame)) { delete rest.frame; delete rest.clipPath }
-                if (rest.look !== undefined && !isLook(rest.look)) {
-                    delete rest.look
-                    if (Array.isArray(rest.filters)) rest.filters = rest.filters.filter(f => (f as { type?: unknown })?.type !== "ColorMatrix")
+                const validLook = isLook(rest.look) ? rest.look : "none"
+                if (validLook === "none") delete rest.look
+                const validTemp = safeNum(rest.temperature, -1, 1, 0)
+                if (validTemp) rest.temperature = validTemp; else delete rest.temperature
+                const validSharp = safeNum(rest.sharpness, 0, 1, 0)
+                if (validSharp) rest.sharpness = validSharp; else delete rest.sharpness
+                const nextFilters: Record<string, unknown>[] = []
+                if (Array.isArray(rest.filters)) {
+                    for (const raw of rest.filters) {
+                        if (!raw || typeof raw !== "object") continue
+                        const f = raw as Record<string, unknown>
+                        if (f.type === "Brightness" || f.type === "Contrast" || f.type === "Saturation") {
+                            const key = f.type.toLowerCase()
+                            const v = safeNum(f[key], -1, 1, 0)
+                            if (v) nextFilters.push({ type: f.type, [key]: v })
+                        } else if (f.type === "Blur") {
+                            const v = safeNum(f.blur, 0, 1, 0)
+                            if (v) nextFilters.push({ type: "Blur", blur: v })
+                        } else if (f.type === "Grayscale") {
+                            nextFilters.push({ type: "Grayscale" })
+                        } else if (f.type === "HueRotation") {
+                            const r = safeNum(f.rotation, -1, 1, 0)
+                            if (r) nextFilters.push({ type: "HueRotation", rotation: r })
+                        } else if (f.type === "Tone") {
+                            const blacks = safeNum(f.blacks, -1, 1, 0)
+                            const whites = safeNum(f.whites, -1, 1, 0)
+                            const midtones = safeNum(f.midtones, -1, 1, 0)
+                            const shadows = safeNum(f.shadows, -1, 1, 0)
+                            const highlights = safeNum(f.highlights, -1, 1, 0)
+                            const curve = safeCurve(f.curve)
+                            if (blacks || whites || midtones || shadows || highlights || !isDefaultCurve(curve)) {
+                                nextFilters.push({ type: "Tone", blacks, whites, midtones, shadows, highlights, curve })
+                            }
+                        }
+                    }
                 }
+                if (validTemp) nextFilters.push({ type: "ColorMatrix", colorsOnly: true, matrix: temperatureMatrix(validTemp) })
+                if (validSharp) nextFilters.push({ type: "Convolute", opaque: false, matrix: sharpenMatrix(validSharp) })
+                const lookMatrix = LOOKS[validLook]
+                if (lookMatrix) nextFilters.push({ type: "ColorMatrix", colorsOnly: true, matrix: lookMatrix })
+                // The same order as in adjust(), or the photo would look different after opening.
+                const order = ["Brightness", "Contrast", "Saturation", "ColorMatrix", "HueRotation", "Tone", "Blur", "Convolute", "Grayscale"]
+                const rank = (f: Record<string, unknown>) => f.matrix === lookMatrix ? order.length : order.indexOf(String(f.type))
+                rest.filters = nextFilters.sort((a, b) => rank(a) - rank(b))
             }
             if (rest.type === "Textbox" || rest.type === "IText" || rest.type === "Text") {
-                rest.curve = safeCurve(rest.curve)
+                rest.curve = safeBend(rest.curve)
                 if (!rest.curve || typeof rest.boxWidth !== "number" || !Number.isFinite(rest.boxWidth) || rest.boxWidth <= 0) delete rest.boxWidth
                 delete rest.path // rebuilt from curve + text
             }

@@ -11,7 +11,9 @@ import { AI_MODELS, askDesign } from "./ai.ts"
 import { DESIGNS, RATIOS, ratioSize, SIZES } from "./templates.ts"
 import { BLENDS, FRAMES, isClosedShape, LOOKS, newId, safeBlend } from "./editor.ts"
 import type { Editor, LookId } from "./editor.ts"
-import { dataURL, encode } from "./pictures.ts"
+import { dataURL, encode, Photo } from "./pictures.ts"
+import { DEFAULT_CURVE, safeCurve, sampleCurvePath } from "./tone.ts"
+import type { Curve } from "./tone.ts"
 import { makePDF, pointsOf } from "./pdf.ts"
 import type { PDFPage } from "./pdf.ts"
 import { makeZip } from "./zip.ts"
@@ -39,6 +41,7 @@ interface Props extends Record<string, unknown> {
     onpointerup?: (e: PointerEvent) => void
     onpointerleave?: (e: PointerEvent) => void
     onpointercancel?: (e: PointerEvent) => void
+    ontoggle?: (e: Event) => void
 }
 interface PopupState { box: HTMLDivElement; anchor: HTMLElement; key: string }
 interface ThumbCard extends HTMLButtonElement { firstChild: HTMLImageElement; lastChild: HTMLSpanElement }
@@ -965,6 +968,7 @@ export function startUI(editor: Editor, tools: Tools): void {
     }
 
     function usedPhotos(): string[] {
+        // Masks (maskId) are intentionally excluded so they do not appear as standalone photos.
         const found = new Set<string | undefined>()
         const visit = (o: FabricObject) => { if (o.kind === "image" && o.assetId) found.add(editor.assets.get(o.assetId)); (o as Group).getObjects?.().forEach(visit) }
         const visitData = (d: ObjectData) => { if (d.kind === "image" && d.assetId) found.add(editor.assets.get(d.assetId)); d.objects?.forEach(visitData) }
@@ -1053,16 +1057,49 @@ export function startUI(editor: Editor, tools: Tools): void {
     }
 
     // ---- bar of the selected object ----
+    function barSlider(label: string, value: number, min: number, max: number, step: number, oninput: (v: number) => void, show: (v: number) => string | number = v => v) {
+        const out = h("output", {}, String(show(value)))
+        return h("label", { class: "bar-slider" }, h("span", {}, label),
+            h("input", { type: "range", "aria-label": label, min, max, step, value, oninput: e => { const v = Number((e.target as HTMLInputElement).value); out.textContent = String(show(v)); oninput(v) } }), out)
+    }
+
     function drawBar() {
         const bar = $("bar")!, o = editor.active
+        const retouching = tools.name === "clone" || tools.name === "heal" || tools.name === "mask"
+        const barKey = o?.uid ?? (retouching ? tools.name : "many")
         // Keep the control that is being used: a slider or colour window must not disappear.
-        if (bar.contains(document.activeElement) && document.activeElement!.matches("input, select") && live.barLanguage === language() && live.barFor === (o?.uid ?? "many") && o) return
-        live.barFor = o?.uid ?? "many"
+        if (bar.contains(document.activeElement) && document.activeElement!.matches("input, select") && live.barLanguage === language() && live.barFor === barKey && (o || retouching)) return
+        live.barFor = barKey
         live.barLanguage = language()
         const gap = () => h("span", { class: "gap" })
         if (tools.crop) {
             bar.replaceChildren(h("button", { class: "main", type: "button", onclick: () => tools.applyCrop() }, svg("check"), t("done")), h("button", { class: "icon", type: "button", onclick: () => tools.cancelCrop() }, t("cancel")), gap(),
                 ...([[t("square"), 1], ["4:5", 4 / 5], ["9:16", 9 / 16], ["16:9", 16 / 9], ["3:2", 3 / 2]] as [string, number][]).map(([label, ratio]) => h("button", { class: "icon", type: "button", onclick: () => tools.cropRatio(ratio) }, label)))
+            return
+        }
+        if (retouching && tools.retouchTarget) {
+            const target = tools.retouchTarget
+            const items: Child[] = [h("button", { class: "main", type: "button", onclick: () => tools.finishRetouch() }, svg("check"), t("done")), gap()]
+            if (tools.name === "mask") {
+                items.push(
+                    button("eye-off", t("maskHide"), () => { tools.options.maskMode = "hide"; drawBar() }, { text: true, "aria-pressed": String(tools.options.maskMode === "hide") }),
+                    button("eye", t("maskShow"), () => { tools.options.maskMode = "show"; drawBar() }, { text: true, "aria-pressed": String(tools.options.maskMode === "show") }),
+                    gap(),
+                    barSlider(t("size"), tools.options.size, 4, 200, 1, v => { tools.options.size = v }),
+                    barSlider(t("softness"), Math.round(tools.options.maskSoftness * 100), 0, 100, 1, v => { tools.options.maskSoftness = v / 100 }, v => v + "%"),
+                )
+                if (target.maskId) items.push(gap(), button("trash-2", t("removeMask"), () => { editor.removeMask(target); drawBar() }, { text: true }))
+            } else {
+                items.push(
+                    button("stamp", t("clone"), () => tools.startRetouch("clone", target), { text: true, "aria-pressed": String(tools.name === "clone") }),
+                    button("bandage", t("heal"), () => tools.startRetouch("heal", target), { text: true, "aria-pressed": String(tools.name === "heal") }),
+                )
+                if (tools.name === "clone") {
+                    items.push(gap(), button("crosshair", t("pickSource"), () => { tools.setClonePicking(!tools.clonePicking); if (tools.clonePicking) toast(t("cloneHint")) }, { text: true, "aria-pressed": String(tools.clonePicking) }))
+                }
+                items.push(gap(), barSlider(t("size"), tools.options.size, 4, 200, 1, v => { tools.options.size = v }))
+            }
+            bar.replaceChildren(...items as (Node | string)[])
             return
         }
         if (!o) {
@@ -1100,12 +1137,11 @@ export function startUI(editor: Editor, tools: Tools): void {
             const drawn = o.kind !== "image"
             if (!drawn) parts.push(button("crop", t("crop"), () => tools.startCrop(o), { text: true }), pop("frame", "shapes", t("shape"), () => framePart(o)))
             parts.push(button("scissors", t("cutOut"), () => { tools.startCutOut(o); toast(t("cutOutHint")) }, { text: true }))
-            if (!drawn) parts.push(pop("adjust", "sliders-horizontal", t("adjust"), () => {
-                const a = editor.adjustments(o)
-                return [looksPart(o), ...(["brightness", "contrast", "saturation"] as const).map(k => slider(t(k), Math.round(a[k] * 100), -100, 100, 1, v => editor.adjust({ [k]: v / 100 }))),
-                    slider(t("blur"), Math.round(a.blur * 100), 0, 100, 1, v => editor.adjust({ blur: v / 100 })), check(t("grayscale"), a.grayscale, v => editor.adjust({ grayscale: v })),
-                    slider(t("corners"), Math.round((o.radius || 0) * 200), 0, 100, 1, v => editor.round(v / 200), v => v + "%")]
-            }))
+            if (!drawn && o instanceof Photo) parts.push(
+                pop("retouch", "wand-sparkles", t("retouch"), () => retouchPart(o)),
+                pop("mask", "venetian-mask", t("mask"), () => maskPart(o)),
+            )
+            if (!drawn) parts.push(pop("adjust", "sliders-horizontal", t("adjust"), () => adjustPart(o)))
         } else if (!(o instanceof Group) && !many) {
             const open = o.fill === null || o.shapeId === "line" || o.shapeId === "curve"
             if (!open) parts.push(colorInput(t("color"), o.fill, c => editor.update({ fill: c })), button("square", t("noBackground"), () => { editor.update({ fill: "transparent", ...(o.stroke ? {} : { stroke: hexOf(o.fill), strokeWidth: 8 }) }); drawBar() }))
@@ -1121,6 +1157,155 @@ export function startUI(editor: Editor, tools: Tools): void {
         if (o instanceof Group && !many) parts.push(button("ungroup", t("ungroup"), () => editor.ungroup(), { text: true }))
         parts.push(button("copy", t("duplicate"), () => editor.duplicate()), button("trash-2", t("remove"), () => editor.remove()))
         bar.replaceChildren(...parts as (Node | string)[])
+    }
+
+    function retouchPart(o: Photo) {
+        return [
+            h("div", { class: "choice retouch-choice" },
+                h("button", { type: "button", "aria-pressed": String(tools.name === "clone" && tools.retouchUid === o.uid), onclick: () => { tools.startRetouch("clone", o); if (!tools.cloneSource) toast(t("cloneHint")) } }, svg("stamp"), h("span", {}, t("clone"))),
+                h("button", { type: "button", "aria-pressed": String(tools.name === "heal" && tools.retouchUid === o.uid), onclick: () => { tools.startRetouch("heal", o); toast(t("healHint")) } }, svg("bandage"), h("span", {}, t("heal"))),
+            ),
+            slider(t("size"), tools.options.size, 4, 200, 1, v => { tools.options.size = v }),
+            h("button", { class: "plain wide", type: "button", onclick: () => { tools.startRetouch("clone", o); tools.setClonePicking(true); toast(t("cloneHint")) } }, svg("crosshair"), t("pickSource")),
+            h("p", { class: "hint" }, t("cloneHint")),
+        ]
+    }
+
+    function maskPart(o: Photo) {
+        return [
+            h("div", { class: "choice retouch-choice" },
+                h("button", { type: "button", "aria-pressed": String(tools.name === "mask" && tools.options.maskMode === "hide" && tools.retouchUid === o.uid), onclick: () => tools.startMask(o, "hide") }, svg("eye-off"), h("span", {}, t("maskHide"))),
+                h("button", { type: "button", "aria-pressed": String(tools.name === "mask" && tools.options.maskMode === "show" && tools.retouchUid === o.uid), onclick: () => tools.startMask(o, "show") }, svg("eye"), h("span", {}, t("maskShow"))),
+            ),
+            slider(t("size"), tools.options.size, 4, 200, 1, v => { tools.options.size = v }),
+            slider(t("softness"), Math.round(tools.options.maskSoftness * 100), 0, 100, 1, v => { tools.options.maskSoftness = v / 100 }, v => v + "%"),
+            o.maskId && h("button", { class: "plain wide", type: "button", style: "margin-top:8px", onclick: () => { editor.removeMask(o); closePopup() } }, svg("trash-2"), t("removeMask")),
+        ]
+    }
+
+    function curvePart(initial: Curve) {
+        let curve = safeCurve(initial)
+        const ns = "http://www.w3.org/2000/svg"
+        const board = document.createElementNS(ns, "svg")
+        board.setAttribute("viewBox", "0 0 100 100")
+        board.setAttribute("aria-hidden", "true")
+        for (const p of [25, 50, 75]) {
+            const vl = document.createElementNS(ns, "line")
+            vl.setAttribute("x1", String(p)); vl.setAttribute("y1", "0"); vl.setAttribute("x2", String(p)); vl.setAttribute("y2", "100")
+            vl.setAttribute("class", "grid-line")
+            const hl = document.createElementNS(ns, "line")
+            hl.setAttribute("x1", "0"); hl.setAttribute("y1", String(p)); hl.setAttribute("x2", "100"); hl.setAttribute("y2", String(p))
+            hl.setAttribute("class", "grid-line")
+            board.append(vl, hl)
+        }
+        const diag = document.createElementNS(ns, "line")
+        diag.setAttribute("x1", "0"); diag.setAttribute("y1", "100"); diag.setAttribute("x2", "100"); diag.setAttribute("y2", "0")
+        diag.setAttribute("class", "diag-line")
+        const path = document.createElementNS(ns, "path")
+        path.setAttribute("class", "curve-line")
+        path.setAttribute("d", sampleCurvePath(curve))
+        for (const [cx, cy] of [[0, 100], [100, 0]]) {
+            const dot = document.createElementNS(ns, "circle")
+            dot.setAttribute("cx", String(cx)); dot.setAttribute("cy", String(cy)); dot.setAttribute("r", "2.4")
+            dot.setAttribute("class", "curve-end")
+            board.append(dot)
+        }
+        board.append(diag, path)
+
+        const box = h("div", { class: "curve-box" }, board)
+        const handles: HTMLButtonElement[] = []
+        const update = (i: number, v: number) => {
+            const clamped = Math.max(0, Math.min(1, Math.round(v * 100) / 100))
+            curve = [...curve] as Curve
+            curve[i] = clamped
+            path.setAttribute("d", sampleCurvePath(curve))
+            const btn = handles[i]
+            btn.style.top = ((1 - clamped) * 100) + "%"
+            btn.setAttribute("aria-valuenow", String(Math.round(clamped * 100)))
+            editor.adjust({ curve: [...curve] as Curve })
+        }
+        for (let i = 0; i < 3; i++) {
+            let dragging = false
+            const btn: HTMLButtonElement = h("button", {
+                type: "button", class: "curve-pt", role: "slider",
+                "aria-label": t("curvePoint", String(i + 1)),
+                "aria-valuemin": "0", "aria-valuemax": "100",
+                "aria-valuenow": String(Math.round(curve[i] * 100)),
+                style: `left:${(i + 1) * 25}%;top:${(1 - curve[i]) * 100}%`,
+                onpointerdown: e => {
+                    dragging = true
+                    btn.setPointerCapture(e.pointerId)
+                    e.preventDefault()
+                },
+                onpointermove: e => {
+                    if (!dragging) return
+                    const r = box.getBoundingClientRect()
+                    update(i, 1 - (e.clientY - r.top) / r.height)
+                },
+                onpointerup: e => {
+                    if (!dragging) return
+                    dragging = false
+                    btn.releasePointerCapture(e.pointerId)
+                },
+                onpointercancel: () => { dragging = false },
+                onkeydown: e => {
+                    const step = e.shiftKey ? 0.1 : 0.05
+                    if (e.key === "ArrowUp") { e.preventDefault(); e.stopPropagation(); update(i, curve[i] + step) }
+                    else if (e.key === "ArrowDown") { e.preventDefault(); e.stopPropagation(); update(i, curve[i] - step) }
+                    else if (e.key === "Home") { e.preventDefault(); e.stopPropagation(); update(i, 0) }
+                    else if (e.key === "End") { e.preventDefault(); e.stopPropagation(); update(i, 1) }
+                }
+            })
+            handles.push(btn)
+            box.append(btn)
+        }
+        return h("div", { class: "curve-wrap" }, h("span", { class: "curve-title" }, t("toneCurve")), box)
+    }
+
+    function adjustPart(o: FabricImage) {
+        const wrap = h("div")
+        let moreOpen = false
+        const keepInView = () => {
+            if (!popup) return
+            const b = popup.box.getBoundingClientRect()
+            const top = Math.max(8, Math.min(parseFloat(popup.box.style.top) || b.top, innerHeight - b.height - 8))
+            popup.box.style.top = top + "px"
+        }
+        const draw = () => {
+            const a = editor.adjustments(o)
+            const more = h("details", { class: "more-adjust", open: moreOpen, ontoggle: e => { moreOpen = (e.target as HTMLDetailsElement).open; keepInView() } },
+                h("summary", {}, t("more")),
+                slider(t("temperature"), Math.round(a.temperature * 100), -100, 100, 1, v => editor.adjust({ temperature: v / 100 })),
+                slider(t("hue"), Math.round(a.hue * 180), -180, 180, 1, v => editor.adjust({ hue: v / 180 }), v => v + "°"),
+                slider(t("shadows"), Math.round(a.shadows * 100), -100, 100, 1, v => editor.adjust({ shadows: v / 100 })),
+                slider(t("highlights"), Math.round(a.highlights * 100), -100, 100, 1, v => editor.adjust({ highlights: v / 100 })),
+                slider(t("blacks"), Math.round(a.blacks * 100), -100, 100, 1, v => editor.adjust({ blacks: v / 100 })),
+                slider(t("whites"), Math.round(a.whites * 100), -100, 100, 1, v => editor.adjust({ whites: v / 100 })),
+                slider(t("midtones"), Math.round(a.midtones * 100), -100, 100, 1, v => editor.adjust({ midtones: v / 100 })),
+                slider(t("sharpness"), Math.round(a.sharpness * 100), 0, 100, 1, v => editor.adjust({ sharpness: v / 100 })),
+                curvePart(a.curve),
+            )
+            wrap.replaceChildren(
+                looksPart(o),
+                ...(["brightness", "contrast", "saturation"] as const).map(k => slider(t(k), Math.round(a[k] * 100), -100, 100, 1, v => editor.adjust({ [k]: v / 100 }))),
+                slider(t("blur"), Math.round(a.blur * 100), 0, 100, 1, v => editor.adjust({ blur: v / 100 })),
+                check(t("grayscale"), a.grayscale, v => editor.adjust({ grayscale: v })),
+                slider(t("corners"), Math.round((o.radius || 0) * 200), 0, 100, 1, v => editor.round(v / 200), v => v + "%"),
+                more,
+                h("button", { class: "plain wide", type: "button", style: "margin-top:10px", onclick: () => {
+                    editor.adjust({
+                        brightness: 0, contrast: 0, saturation: 0, blur: 0, grayscale: false,
+                        temperature: 0, hue: 0, shadows: 0, highlights: 0,
+                        blacks: 0, whites: 0, midtones: 0, sharpness: 0,
+                        curve: [...DEFAULT_CURVE],
+                    })
+                    editor.round(0)
+                    draw()
+                } }, svg("rotate-ccw"), t("reset")),
+            )
+        }
+        draw()
+        return wrap
     }
 
     function framePart(o: FabricImage) {
@@ -1587,14 +1772,20 @@ export function startUI(editor: Editor, tools: Tools): void {
     editor.addEventListener("change", e => {
         history()
         saveSoon()
-        if ((e as CustomEvent<{ restored?: boolean }>).detail?.restored) { closePopup(); drawBar(); drawRulers(); if (state.panel === "page") drawPanel() }
+        if ((e as CustomEvent<{ restored?: boolean }>).detail?.restored) {
+            if (["clone", "heal", "mask"].includes(tools.name) && !tools.retouchTarget) tools.use("select")
+            closePopup(); drawBar(); drawRulers(); if (state.panel === "page") drawPanel()
+        }
         else refreshPageThumbs()
     })
     editor.addEventListener("pages", () => { drawPages(); drawRulers() })
     editor.addEventListener("view", () => { if (live.zoom) live.zoom.textContent = Math.round(editor.zoom * 100) + "%"; drawRulers() })
     editor.addEventListener("ruler", syncRulerVisibility)
     editor.addEventListener("tool", () => { closePopup(); drawBar(); drawView(); if (["draw", "shapes"].includes(state.panel!)) drawPanel() })
-    editor.addEventListener("options", () => { if (["draw", "shapes"].includes(state.panel!)) drawPanel() })
+    editor.addEventListener("options", () => {
+        if (["draw", "shapes"].includes(state.panel!)) drawPanel()
+        if (["clone", "heal", "mask"].includes(tools.name)) drawBar()
+    })
     editor.addEventListener("crop", () => { closePopup(); drawBar() })
     editor.addEventListener("hint", e => toast(t((e as CustomEvent<{ key: string }>).detail.key)))
 

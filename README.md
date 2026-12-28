@@ -6,7 +6,7 @@ A simple drag and drop design and drawing app for Linux. It works offline: nothi
 - **My designs:** every design is kept by itself, with a small picture
 - **Phone and tablet:** two fingers zoom and move the view, with any tool
 - **Draw:** pencil, 6 brushes, eraser, paint bucket, colour picker, free select, magnifier, polygon
-- **Photos:** see-through PNGs stay see-through; crop, put inside a shape, cut out by hand, flip, brightness, contrast, blur, ready looks, round corners
+- **Photos:** see-through PNGs stay see-through; crop, put inside a shape, cut out by hand, clone stamp, spot healing, layer mask, flip, brightness, contrast, blur, detailed colours with a tone curve, ready looks, round corners
 - **Save:** PNG, JPG, WebP, SVG and PDF (or a ZIP of all pages), plus a project file you can edit again later
 - **AI (optional):** describe a small design and get it as editable text and shapes
 - English and Turkish, light and dark
