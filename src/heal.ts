@@ -1,6 +1,6 @@
 // Pure, deterministic spot healing: copies the best nearby patch and blends the border difference inward.
 
-const MAX_BOX = 600
+const MAX_BOX = 900
 const COARSE_MAX = 64
 
 function clampByte(v: number): number {
@@ -25,7 +25,7 @@ function maskBox(mask: Uint8Array, w: number, h: number): Box | null {
     return x1 < 0 ? null : { x0, y0, x1, y1 }
 }
 
-// Restrict a float channel grid and its hole mask to half size for fast coarse solving.
+// Spread the colour difference at the border into the hole.
 function relaxGrid(
     w: number, h: number,
     fixed: Uint8Array,
@@ -189,61 +189,65 @@ function healRegion(data: Uint8ClampedArray, w: number, h: number, hole: Uint8Ar
     const distStep = Math.max(2, Math.round((maxDist - minDist) / 6))
     let bestOx = 0, bestOy = 0, bestScore = Infinity, found = false
 
-    for (let dist = minDist; dist <= maxDist; dist += distStep) {
-        for (let a = 0; a < 12; a++) {
-            const angle = (a / 12) * Math.PI * 2
-            const ox = Math.round(Math.cos(angle) * dist)
-            const oy = Math.round(Math.sin(angle) * dist)
-            if (ox === 0 && oy === 0) continue
-
-            // Every sampled hole pixel must land on valid known pixels.
-            let ok = true
-            for (let k = 0; k < sampleHole.length; k++) {
-                const i = sampleHole[k]
-                const x = (i % w) + ox
-                const y = ((i / w) | 0) + oy
-                if (x < 0 || x >= w || y < 0 || y >= h || !valid[y * w + x]) { ok = false; break }
-            }
-            if (!ok) continue
-
-            // Also verify the whole hole bbox extremes stay inside bounds.
-            if (hb.x0 + ox < 0 || hb.x1 + ox >= w || hb.y0 + oy < 0 || hb.y1 + oy >= h) continue
-
-            // Compare ring pixels with mean-subtracted SSD so lighting shifts blend smoothly.
-            let sMeanR = 0, sMeanG = 0, sMeanB = 0, compared = 0
-            for (let k = 0; k < rCount; k++) {
-                const i = sampleRing[k]
-                const x = (i % w) + ox
-                const y = ((i / w) | 0) + oy
-                if (x < 0 || x >= w || y < 0 || y >= h || !valid[y * w + x]) continue
-                const p = (y * w + x) * 4
-                sMeanR += data[p]; sMeanG += data[p + 1]; sMeanB += data[p + 2]
-                compared++
-            }
-            if (compared < Math.max(4, rCount * 0.5)) continue
-            sMeanR /= compared; sMeanG /= compared; sMeanB /= compared
-
-            let ssd = 0
-            for (let k = 0; k < rCount; k++) {
-                const i = sampleRing[k]
-                const x = (i % w) + ox
-                const y = ((i / w) | 0) + oy
-                if (x < 0 || x >= w || y < 0 || y >= h || !valid[y * w + x]) continue
-                const sp = (y * w + x) * 4
-                const rp = i * 4
-                const dr = (data[rp] - rMeanR) - (data[sp] - sMeanR)
-                const dg = (data[rp + 1] - rMeanG) - (data[sp + 1] - sMeanG)
-                const db = (data[rp + 2] - rMeanB) - (data[sp + 2] - sMeanB)
-                ssd += dr * dr + dg * dg + db * db
-            }
-            const score = ssd / compared + dist * 0.05
-            if (score < bestScore) {
-                bestScore = score
-                bestOx = ox
-                bestOy = oy
-                found = true
-            }
+    const consider = (ox: number, oy: number): void => {
+        // Every sampled hole pixel must land on valid known pixels.
+        let ok = true
+        for (let k = 0; k < sampleHole.length; k++) {
+            const i = sampleHole[k]
+            const x = (i % w) + ox
+            const y = ((i / w) | 0) + oy
+            if (x < 0 || x >= w || y < 0 || y >= h || !valid[y * w + x]) { ok = false; break }
         }
+        if (!ok) return
+
+        // Also verify the whole hole bbox extremes stay inside bounds.
+        if (hb.x0 + ox < 0 || hb.x1 + ox >= w || hb.y0 + oy < 0 || hb.y1 + oy >= h) return
+
+        // Compare ring pixels with mean-subtracted SSD so lighting shifts blend smoothly.
+        let sMeanR = 0, sMeanG = 0, sMeanB = 0, compared = 0
+        for (let k = 0; k < rCount; k++) {
+            const i = sampleRing[k]
+            const x = (i % w) + ox
+            const y = ((i / w) | 0) + oy
+            if (x < 0 || x >= w || y < 0 || y >= h || !valid[y * w + x]) continue
+            const p = (y * w + x) * 4
+            sMeanR += data[p]; sMeanG += data[p + 1]; sMeanB += data[p + 2]
+            compared++
+        }
+        if (compared < Math.max(4, rCount * 0.5)) return
+        sMeanR /= compared; sMeanG /= compared; sMeanB /= compared
+
+        let ssd = 0
+        for (let k = 0; k < rCount; k++) {
+            const i = sampleRing[k]
+            const x = (i % w) + ox
+            const y = ((i / w) | 0) + oy
+            if (x < 0 || x >= w || y < 0 || y >= h || !valid[y * w + x]) continue
+            const sp = (y * w + x) * 4
+            const rp = i * 4
+            const dr = (data[rp] - rMeanR) - (data[sp] - sMeanR)
+            const dg = (data[rp + 1] - rMeanG) - (data[sp + 1] - sMeanG)
+            const db = (data[rp + 2] - rMeanB) - (data[sp + 2] - sMeanB)
+            ssd += dr * dr + dg * dg + db * db
+        }
+        const score = ssd / compared + Math.hypot(ox, oy) * 0.05
+        if (score < bestScore) {
+            bestScore = score
+            bestOx = ox
+            bestOy = oy
+            found = true
+        }
+    }
+    for (let dist = minDist; dist <= maxDist; dist += distStep) {
+        for (let a = 0; a < 24; a++) {
+            const angle = (a / 24) * Math.PI * 2
+            consider(Math.round(Math.cos(angle) * dist), Math.round(Math.sin(angle) * dist))
+        }
+    }
+    // Then look closer around the best place, so that stripes and edges meet.
+    for (let step = Math.ceil(distStep / 2); found && step >= 1; step = step > 1 ? Math.ceil(step / 2) : 0) {
+        const cx = bestOx, cy = bestOy
+        for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) if (dx || dy) consider(cx + dx * step, cy + dy * step)
     }
 
     // Build patch RGB buffer and border colour differences for Laplace blending.
@@ -377,7 +381,7 @@ export function heal(pixels: ImageData, mask: Uint8Array): void {
     if (!mb) return
     const mw = mb.x1 - mb.x0 + 1
     const mh = mb.y1 - mb.y0 + 1
-    const margin = Math.max(20, Math.min(100, Math.round(Math.max(mw, mh) * 1.2)))
+    const margin = Math.max(20, Math.round(Math.max(mw, mh) * 1.6))
     const x0 = Math.max(0, mb.x0 - margin)
     const y0 = Math.max(0, mb.y0 - margin)
     const x1 = Math.min(w - 1, mb.x1 + margin)
@@ -413,7 +417,7 @@ export function heal(pixels: ImageData, mask: Uint8Array): void {
         return
     }
 
-    // Work on a reduced grid when the box is larger than 600 px.
+    // Work on a reduced grid when the box is very large.
     const ratio = MAX_BOX / maxSide
     const sw = Math.max(3, Math.round(rw * ratio))
     const sh = Math.max(3, Math.round(rh * ratio))

@@ -2083,3 +2083,27 @@ test("a 4000x3000 photo: one clone stroke with 20 moves finishes under 1500 ms",
     assert.ok(px[0] > 230 && px[2] < 25, String(px))
     clean()
 })
+
+test("spot healing keeps the texture of the surroundings", async () => {
+    const grain = await run(() => new Promise(done => {
+        const c = document.createElement("canvas"); c.width = c.height = 500
+        const g = c.getContext("2d"), im = g.createImageData(500, 500); let s = 7
+        for (let i = 0; i < im.data.length; i += 4) { s = s * 16807 % 2147483647; const v = 110 + s % 40; im.data.set([v, v, v, 255], i) }
+        g.putImageData(im, 0, 0); g.fillStyle = "#000"; g.beginPath(); g.arc(250, 250, 35, 0, 7); g.fill()
+        done(c.toDataURL())
+    }))
+    await run(async src => { const e = studio.editor, o = await e.image(src, { left: 100, top: 100 }); o.set({ scaleX: 1, scaleY: 1, left: 100, top: 100 }); e.add(o) }, grain)
+    const spread = () => run(() => {
+        const o = studio.editor.objects[0], c = o.getCenterPoint(), d = studio.editor.render().getContext("2d").getImageData(Math.round(c.x) - 20, Math.round(c.y) - 20, 40, 40).data
+        let sum = 0, square = 0; for (let i = 0; i < d.length; i += 4) { sum += d[i]; square += d[i] ** 2 }
+        const n = d.length / 4; return [sum / n, Math.sqrt(square / n - (sum / n) ** 2)]
+    })
+    await run(() => { studio.tools.options.size = 90; studio.tools.startRetouch("heal", studio.editor.objects[0]) })
+    const c = await run(() => { const p = studio.editor.objects[0].getCenterPoint(); return [p.x, p.y] })
+    await page.mouse.click(...await at(...c))
+    await settle()
+    const [mean, texture] = await spread()
+    assert.ok(Math.abs(mean - 130) < 6, String(mean))
+    assert.ok(texture > 8, String(texture)) // the grain itself has about 11.5, a flat patch 0
+    clean()
+})

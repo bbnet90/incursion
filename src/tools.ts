@@ -1286,7 +1286,7 @@ export class Tools {
         }
         const bw = Math.max(1, maxX - minX)
         const bh = Math.max(1, maxY - minY)
-        const margin = Math.max(24, Math.min(160, Math.round(Math.max(bw, bh) * 0.85)))
+        const margin = Math.max(24, Math.round(Math.max(bw, bh) * 1.6)) // room for a whole patch next to the stroke
         const x0 = Math.max(0, Math.floor(minX - margin))
         const y0 = Math.max(0, Math.floor(minY - margin))
         const x1 = Math.min(origW, Math.ceil(maxX + margin))
