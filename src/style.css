@@ -12,7 +12,7 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { height: 100%; margin: 0; overflow: hidden; }
-body { display: flex; flex-direction: column; font: 14px/1.4 Inter, system-ui, sans-serif; color: var(--ink); background: var(--ground); overflow: hidden; user-select: none; }
+body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); display: flex; flex-direction: column; font: 14px/1.4 Inter, system-ui, sans-serif; color: var(--ink); background: var(--ground); overflow: hidden; user-select: none; }
 button, input, select { font: inherit; color: inherit; }
 button { border: 0; background: none; border-radius: 8px; cursor: pointer; }
 button:disabled { opacity: .35; cursor: default; }

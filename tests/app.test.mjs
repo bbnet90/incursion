@@ -945,3 +945,16 @@ test("a save that waits for a picture never lands on top of a newer one", async 
     assert.deepEqual(await pixel(500, 300), [204, 51, 68, 255])
     clean()
 })
+
+test("inside the Android app files go through its own save window", async () => {
+    await rect(100, 100, 200, 200)
+    await run(() => { window.calls = []; window.__TAURI__ = { core: { invoke: async (command, values) => { calls.push([command, values.name, values.data.slice(0, 8)]); return calls.length === 1 } } } })
+    await page.locator("#top .title").fill("Poster")
+    await page.locator("#top .main").click()
+    await page.locator(".pop .main").click()
+    await page.locator("#toast", { hasText: "Saved: Poster.png" }).waitFor()
+    await page.locator("#top .title").press("Control+s")
+    await page.waitForFunction(() => calls.length === 2)
+    assert.deepEqual(await run(() => calls), [["save_file", "Poster.png", "iVBORw0K"], ["save_file", "Poster.json", "eyJhcHAi"]])
+    clean()
+})

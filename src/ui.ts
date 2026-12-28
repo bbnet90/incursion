@@ -38,7 +38,10 @@ interface SizeField extends HTMLLabelElement { lastChild: HTMLInputElement }
 interface AIState { key: string; model: string; prompt: string; made: Made[]; busy: AbortController | null; pictures: Map<string, string> }
 interface CanvasWithTransform { _currentTransform?: unknown }
 interface NativeHandler { postMessage(message: string): void }
-interface NativeWindow { webkit?: { messageHandlers?: { save?: NativeHandler; copy?: NativeHandler } } }
+interface NativeWindow {
+    webkit?: { messageHandlers?: { save?: NativeHandler; copy?: NativeHandler } }
+    __TAURI__?: { core: { invoke<T>(command: string, values: Record<string, unknown>): Promise<T> } }
+}
 /** Parts of the screen that change without being drawn again, and what was drawn last. */
 interface Live {
     undo?: HTMLButtonElement; redo?: HTMLButtonElement; zoom?: HTMLOutputElement
@@ -397,6 +400,13 @@ export function startUI(editor: Editor, tools: Tools): void {
 
     async function saveBlob(blob: Blob, name: string) {
         // The Linux app saves through its own window; browsers use a normal download.
+        // The Android app cannot download by itself: its small Rust part asks where to put the file.
+        const shell = (window as NativeWindow).__TAURI__?.core
+        if (shell) {
+            const data = await dataURL(blob)
+            if (await shell.invoke<boolean>("save_file", { name, data: data.slice(data.indexOf(",") + 1) })) toast(t("saved", name))
+            return
+        }
         const native = (window as NativeWindow).webkit?.messageHandlers?.save
         if (native) {
             const data = await new Promise<string>(resolve => { const r = new FileReader(); r.onload = () => resolve(r.result as string); r.readAsDataURL(blob) })

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "default",
+  "description": "The page may only use the app's own commands. It has no access to files by itself.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

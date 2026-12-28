@@ -1,0 +1,26 @@
+[package]
+name = "tasarim-atolyesi"
+version = "0.2.0"
+description = "Design Studio as an Android app and a desktop window"
+license = "MIT"
+edition = "2024"
+publish = false
+
+[lib]
+name = "tasarim_atolyesi_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+base64 = "0.22"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true
