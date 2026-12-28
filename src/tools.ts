@@ -3,7 +3,7 @@ import { FabricImage, IText, Path, Point, util } from "fabric"
 import type { FabricObject, ImageSource, PathProps, TMat2D, TPointerEvent, TPointerEventInfo } from "fabric"
 import type { Blend, Box, ToolName, ToolOptions, XY } from "./types.ts"
 import type { Editor, PageCanvas } from "./editor.ts"
-import { canvasOf } from "./editor.ts"
+import { canvasOf, rgba } from "./editor.ts"
 import { firstColor } from "./gradient.ts"
 import { heal } from "./heal.ts"
 import { Photo } from "./pictures.ts"
@@ -15,14 +15,6 @@ const STAMPED = new Set(["crayon", "charcoal", "drybrush", "spray", "airbrush", 
 const OPEN = new Set(["line", "curve"])
 const MASK_MAX = 1500
 const RETOUCH_TOOLS = new Set<ToolName>(["clone", "heal", "mask"])
-
-export function rgba(color: string): number[] {
-    const g = canvasOf(1, 1).getContext("2d")!
-    g.fillStyle = "#000"
-    g.fillStyle = color
-    g.fillRect(0, 0, 1, 1)
-    return [...g.getImageData(0, 0, 1, 1).data]
-}
 
 const hex = ([r, g, b]: Iterable<number>): string => "#" + [r, g, b].map(v => v.toString(16).padStart(2, "0")).join("")
 

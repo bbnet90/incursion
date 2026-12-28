@@ -2443,3 +2443,93 @@ test("changing the tool in the middle of a stroke adds nothing", async () => {
     }
     clean()
 })
+
+// Reads a stored ZIP: name -> bytes
+function unzip(buf) {
+    const out = new Map()
+    for (let i = 0; buf.readUInt32LE(i) === 0x04034B50;) {
+        const size = buf.readUInt32LE(i + 18), n = buf.readUInt16LE(i + 26), start = i + 30 + n
+        const name = buf.toString("utf8", i + 30, start), data = buf.subarray(start, start + size)
+        assert.equal(crc32(data), buf.readUInt32LE(i + 14), name)
+        out.set(name, data)
+        i = start + size
+    }
+    return out
+}
+
+test("Page menu: add, open, copy and delete pages, with small pictures", async () => {
+    await rect(200, 200, 400, 400)
+    await panel("Page")
+    const menu = page.locator("#panel"), thumbs = menu.locator(".page-thumb")
+    assert.equal(await thumbs.count(), 1)
+    await menu.getByRole("button", { name: "Add page" }).click()
+    await settle()
+    assert.equal(await thumbs.count(), 2)
+    assert.equal(await run(() => studio.editor.pageIndex), 1)
+    await page.waitForFunction(() => [...document.querySelectorAll("#panel .page-thumb img")].every(i => i.src.startsWith("data:image/")))
+    await thumbs.first().click()
+    await page.waitForFunction(() => studio.editor.pageIndex === 0 && studio.editor.objects.length === 1)
+    await menu.getByRole("button", { name: "Duplicate page" }).click()
+    await settle()
+    assert.equal(await thumbs.count(), 3)
+    assert.equal((await objects()).length, 1)
+    await menu.getByRole("button", { name: "Delete page" }).click()
+    await settle()
+    assert.equal(await thumbs.count(), 2)
+    clean()
+})
+
+test("PowerPoint: every page is a slide, texts stay texts, and nothing on the page changes", async () => {
+    await run(async () => {
+        const e = studio.editor
+        e.add(studio.tools.shapeObject("rect", 300, 200, { left: 100, top: 500 }), { select: false })
+        e.add(e.text("Ben & <sen>\niki", { left: 100, top: 100, width: 600, fontSize: 60, fontFamily: "Inter", fill: "#ff0000", fontWeight: 700 }), { select: false })
+        e.commit()
+        await e.addPage()
+        e.add(e.text("Son sayfa", { left: 100, top: 100, width: 600, fontSize: 60 }), { select: false })
+        e.commit()
+    })
+    await settle()
+    const before = JSON.stringify(await objects())
+    const save = async editable => {
+        await page.locator("#top .main").click()
+        await page.locator(".pop").getByRole("button", { name: /^PPTX/ }).click()
+        await page.locator(".pop input[type=checkbox]").setChecked(editable)
+        const [d] = await Promise.all([page.waitForEvent("download"), page.locator(".pop .main").click()])
+        assert.match(d.suggestedFilename(), /\.pptx$/)
+        const target = join(dir, `deck-${editable}.pptx`)
+        await d.saveAs(target)
+        return unzip(await readFile(target))
+    }
+    const files = await save(true), xml = name => files.get(name).toString("utf8")
+    assert.equal([...files.keys()][0], "[Content_Types].xml")
+    // Every link inside the file leads to a file, and all XML can be read
+    for (const [name, data] of files) {
+        if (!/\.(xml|rels)$/.test(name)) continue
+        assert.ok(await run(x => !new DOMParser().parseFromString(x, "text/xml").querySelector("parsererror"), data.toString("utf8")), name)
+        if (!name.endsWith(".rels")) continue
+        const base = "file:///" + name.replace("_rels/", "").replace(/\.rels$/, "")
+        for (const [, to] of data.toString("utf8").matchAll(/Target="([^"]+)"/g)) assert.ok(files.has(new URL(to, base).pathname.slice(1)), `${name}: ${to}`)
+    }
+    assert.match(xml("ppt/presentation.xml"), /<p:sldSz cx="10287000" cy="10287000"\/>/)
+    const first = xml("ppt/slides/slide1.xml")
+    assert.match(first, /<a:t>Ben &amp; &lt;sen&gt;<\/a:t>/)
+    assert.match(first, /sz="4500" b="1"/)
+    assert.match(first, /FF0000/)
+    assert.match(first, /typeface="Inter"/)
+    assert.equal(first.match(/<a:p>/g).length, 2)
+    // The shape is a picture where it was on the page (9525 units for one pixel)
+    const [, x, y, w, h] = first.match(/<p:pic>.*?<a:off x="(\d+)" y="(\d+)"\/><a:ext cx="(\d+)" cy="(\d+)"/).map(Number)
+    near([x, y, w, h].map(v => v / 9525), [100, 500, 300, 200])
+    assert.ok(first.indexOf("<p:pic>") < first.indexOf("<p:sp>"), "order of the layers")
+    assert.match(xml("ppt/slides/slide2.xml"), /<a:t>Son sayfa<\/a:t>/)
+
+    const flat = await save(false)
+    for (const i of [1, 2]) {
+        const slide = flat.get(`ppt/slides/slide${i}.xml`).toString("utf8")
+        assert.doesNotMatch(slide, /<a:t>/)
+        assert.equal(slide.match(/<p:pic>/g).length, 1)
+    }
+    assert.equal(JSON.stringify(await objects()), before)
+    clean()
+})

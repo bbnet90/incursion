@@ -67,7 +67,7 @@ const en: Dict = {
     square: "Square",
     // download
     fileType: "File type", scale: "Size", transparent: "See-through background", copyImage: "Copy as picture", quality: "Quality",
-    pngHint: "Best for most things", jpgHint: "Small file, no transparency", webpHint: "Small file for the web", svgHint: "For printing and other design apps", pdfHint: "For printing and sending",
+    pngHint: "Best for most things", jpgHint: "Small file, no transparency", webpHint: "Small file for the web", svgHint: "For printing and other design apps", pdfHint: "For printing and sending", pptxHint: "Slides for PowerPoint", pptxText: "Texts can be edited", pptxNote: "If a font is not installed on that computer, PowerPoint shows a similar one. Untick the box and it looks exactly the same, but texts become part of the picture.",
     // messages
     saved: "Saved: {0}", preparing: "Preparing the picture…", copied: "Copied. You can paste it in another app.", copyFailed: "Copying is not possible here. Use Download.",
     openFailed: "This file is not a design made with this app.", photoFailed: "{0} could not be opened as a photo.", exportFailed: "The picture could not be made. Try a smaller size.",
@@ -142,7 +142,7 @@ const tr: Dict = {
     left: "Sol", center: "Yatay orta", right: "Sağ", top: "Üst", middle: "Dikey orta", bottom: "Alt", spaceX: "Yatayda eşit aralık", spaceY: "Dikeyde eşit aralık",
     arrange: "Sıra", alignTo: "Hizala", done: "Tamam", cancel: "Vazgeç", square: "Kare",
     fileType: "Dosya türü", scale: "Boyut", transparent: "Saydam arka plan", copyImage: "Resim olarak kopyala", quality: "Kalite",
-    pngHint: "Çoğu iş için en iyisi", jpgHint: "Küçük dosya, saydamlık yok", webpHint: "Web için küçük dosya", svgHint: "Baskı ve başka tasarım programları için", pdfHint: "Baskı ve göndermek için",
+    pngHint: "Çoğu iş için en iyisi", jpgHint: "Küçük dosya, saydamlık yok", webpHint: "Web için küçük dosya", svgHint: "Baskı ve başka tasarım programları için", pdfHint: "Baskı ve göndermek için", pptxHint: "PowerPoint sunumu", pptxText: "Yazılar düzenlenebilsin", pptxNote: "Yazı tipi o bilgisayarda yoksa PowerPoint benzerini gösterir. İşareti kaldırırsan birebir aynı görünür ama yazılar resmin parçası olur.",
     saved: "Kaydedildi: {0}", preparing: "Resim hazırlanıyor…", copied: "Kopyalandı. Başka bir programa yapıştırabilirsin.", copyFailed: "Burada kopyalanamıyor. İndir düğmesini kullan.",
     openFailed: "Bu dosya bu uygulamayla yapılmış bir tasarım değil.", photoFailed: "{0} fotoğraf olarak açılamadı.", exportFailed: "Resim oluşturulamadı. Daha küçük bir boyut dene.",
     restored: "Son tasarımın geri geldi.", eraseNothing: "Burada silinecek çizim yok. Fotoğraf ya da yazı silmek için Çizim panelindeki seçeneği aç.",

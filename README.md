@@ -7,7 +7,7 @@ A simple drag and drop design and drawing app for Linux. It works offline: nothi
 - **Phone and tablet:** two fingers zoom and move the view, with any tool
 - **Draw:** pencil, 6 brushes, eraser, paint bucket, colour picker, free select, magnifier, polygon
 - **Photos:** see-through PNGs stay see-through; crop, put inside a shape, cut out by hand, clone stamp, spot healing, layer mask, flip, brightness, contrast, blur, detailed colours with a tone curve, ready looks, round corners
-- **Save:** PNG, JPG, WebP, SVG and PDF (or a ZIP of all pages), plus a project file you can edit again later
+- **Save:** PNG, JPG, WebP, SVG, PDF and PowerPoint (PPTX, texts stay editable), or a ZIP of all pages, plus a project file you can edit again later
 - **AI (optional):** describe a small design and get it as editable text and shapes
 - English and Turkish, light and dark
 
@@ -66,6 +66,6 @@ The code is TypeScript. `npm run build` checks the types and puts everything int
 | `src-tauri/` | the Android app (Tauri): a small Rust shell around the same page |
 | `web/` | the web version: `npm run web` makes the folder `dist-web/`, which any web host can serve |
 | `src/heal.ts`, `tone.ts` | spot healing, detailed colours |
-| `src/pdf.ts`, `zip.ts` | PDF and ZIP files |
+| `src/pdf.ts`, `pptx.ts`, `zip.ts` | PDF, PowerPoint and ZIP files |
 
 Uses [Fabric.js](https://fabricjs.com) (MIT), [Lucide](https://lucide.dev) icons (ISC) and fonts under the SIL Open Font License.

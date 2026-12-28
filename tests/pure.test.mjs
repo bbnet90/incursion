@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { SHAPES, shapePath, polygonPath } from "../src/shapes.ts"
 import * as R from "../src/raster.ts"
 import * as S from "../src/snap.ts"
+import { fitSlide } from "../src/pptx.ts"
 
 // Points of a path: arcs contribute their end point only.
 function points(d) {
@@ -143,4 +144,12 @@ test("page shapes in any form", async () => {
     assert.deepEqual(ratioSize("3:4", 600), [600, 800])
     for (const bad of ["", "9", "0:4", "a:b", "1:500", "-3:4"]) assert.equal(ratioSize(bad), null, bad)
     assert.ok(RATIOS.every(r => ratioSize(r)))
+})
+
+test("PowerPoint: a page with another shape fits in the middle of the slide", () => {
+    const text = { kind: "text", x: 500, y: 1000, width: 400, height: 100, size: 80 }
+    const slide = { background: null, items: [text] }
+    assert.equal(fitSlide(slide, { width: 1000, height: 1000 }, { width: 1000, height: 1000 }), slide)
+    const [o] = fitSlide(slide, { width: 1000, height: 2000 }, { width: 1000, height: 1000 }).items
+    assert.deepEqual([o.x, o.y, o.width, o.height, o.size], [500, 500, 200, 50, 40])
 })

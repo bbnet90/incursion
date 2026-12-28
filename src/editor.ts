@@ -5,11 +5,13 @@ import {
 import type { ImageProps, TSVGReviver, TextStyle, TextStyleDeclaration, TMat2D, TMatColorMatrix } from "fabric"
 import type { Blend, Background, ObjectData, Page, PageGuides, Project, State, Step, XY } from "./types.ts"
 import type { Guide, Rect } from "./snap.ts"
-import { exportOwnFonts, importOwnFonts } from "./fonts.ts"
+import type { Slide, SlideText } from "./pptx.ts"
+import { exportOwnFonts, importOwnFonts, primaryFont } from "./fonts.ts"
 import { colourAt, gradientOf, pageSVG, paintPage, safeBackground, safeTint, shapeGradient, strokeGradient } from "./gradient.ts"
 import { Photo, dataURL, encode, setPhotoLookup } from "./pictures.ts"
 import { DEFAULT_CURVE, isDefaultCurve, safeCurve, safeNum, sharpenMatrix, temperatureMatrix, Tone } from "./tone.ts"
 import type { Curve } from "./tone.ts"
+import { trimBounds } from "./raster.ts"
 import { SHAPES, shapePath } from "./shapes.ts"
 import { alignRects, distributeRects, snapAngle, snapRect } from "./snap.ts"
 
@@ -377,6 +379,16 @@ export function canvasOf(width: number, height: number): HTMLCanvasElement {
     el.height = Math.max(1, Math.round(height))
     return el
 }
+
+export function rgba(color: string): number[] {
+    const g = canvasOf(1, 1).getContext("2d")!
+    g.fillStyle = "#000"
+    g.fillStyle = color
+    g.fillRect(0, 0, 1, 1)
+    return [...g.getImageData(0, 0, 1, 1).data]
+}
+
+const toHex = (color: string): string => "#" + rgba(color).slice(0, 3).map(v => v.toString(16).padStart(2, "0")).join("")
 
 export function loadImage(src: string): Promise<HTMLImageElement> {
     return new Promise((resolve, reject) => {
@@ -1875,6 +1887,78 @@ export class Editor extends EventTarget {
             return off.toCanvasElement(scale, { left: 0, top: 0, width, height })
         } finally {
             await off.dispose()
+        }
+    }
+
+    // A page taken apart for PowerPoint: plain texts stay texts, everything else becomes a picture of its own.
+    async pageToSlide(index: number, editable: boolean): Promise<Slide> {
+        this.flushAdjust()
+        const state = this.pages[index]
+        if (!state) throw new Error("page")
+        const { width, height } = state.page, scale = Math.min(4, 2400 / Math.max(width, height))
+        const off = new OffscreenPage(canvasOf(width, height), { width, height, renderOnAddRemove: false, enableRetinaScaling: false })
+        off.page = state.page
+        off.viewportTransform = [1, 0, 0, 1, 0, 0]
+        const items: Slide["items"] = []
+        const plain = (o: FabricObject): boolean => safeBlend(o.globalCompositeOperation) === "source-over"
+        const loose = (o: FabricObject): FabricObject[] => {
+            if (!(o instanceof Group) || o.opacity !== 1 || o.shadow || o.clipPath || !plain(o) || o.visible === false) return [o]
+            return o.removeAll().flatMap(loose)
+        }
+        const shoot = async (list: FabricObject[], name: string, all: boolean): Promise<void> => {
+            off.transparent = !all
+            off.getObjects().forEach(o => { o.visible = list.includes(o) })
+            const el = off.toCanvasElement(scale, { left: 0, top: 0, width, height })
+            const box = all ? { x: 0, y: 0, w: el.width, h: el.height } : trimBounds(el.getContext("2d")!.getImageData(0, 0, el.width, el.height).data, el.width, el.height)
+            if (!box) return
+            const cut = canvasOf(box.w, box.h)
+            cut.getContext("2d")!.drawImage(el, -box.x, -box.y)
+            const png = new Uint8Array(await (await encode(cut, "image/png")).arrayBuffer())
+            items.push({ kind: "picture", name, png, x: box.x / scale, y: box.y / scale, width: box.w / scale, height: box.h / scale })
+        }
+        try {
+            const objects = (await this.unpack(state.objects)).flatMap(loose).filter(o => o.visible !== false)
+            off.add(...objects)
+            // PowerPoint cannot mix colours with what is below: up to the last such item the page becomes one picture.
+            const mixed = editable ? objects.findLastIndex(o => !plain(o)) : objects.length - 1
+            if (mixed >= 0) await shoot(objects.slice(0, mixed + 1), "background", true)
+            let waiting: FabricObject[] = []
+            const rest = objects.slice(mixed + 1), many = rest.length > 60
+            const flush = async (): Promise<void> => {
+                if (waiting.length) await shoot(waiting, waiting.length === 1 ? waiting[0].name || waiting[0].kind || "picture" : "drawing", false)
+                waiting = []
+            }
+            for (const o of rest) {
+                const text = this.#slideText(o)
+                if (!text) { waiting.push(o); if (!many) await flush(); continue }
+                await flush()
+                items.push(text)
+            }
+            await flush()
+            return { background: typeof state.page.background === "string" ? toHex(state.page.background) : state.page.background, items }
+        } finally {
+            await off.dispose()
+        }
+    }
+
+    // Null for texts that PowerPoint would show differently: curved, outlined, with a shadow, stretched or with several looks.
+    #slideText(o: FabricObject): SlideText | null {
+        if (!(o instanceof Textbox) || !o.text.trim() || o.curve || o.shadow || (o.stroke && o.strokeWidth) || o.flipX || o.flipY || Math.abs(o.skewX) > .1 || Math.abs(o.skewY) > .1) return null
+        if (Math.abs(o.scaleX / o.scaleY - 1) > .01 || Object.values(o.styles ?? {}).some(line => Object.keys(line).length)) return null
+        const blend = gradientOf(o.fill)
+        if (!blend && typeof o.fill !== "string") return null
+        const color = blend ? "" : o.fill as string
+        const paragraphs: string[][] = [[]]
+        o.textLines.forEach((line, i) => {
+            paragraphs.at(-1)!.push(line)
+            if (i < o.textLines.length - 1 && o.isEndOfWrapping(i)) paragraphs.push([])
+        })
+        const { x, y } = o.getCenterPoint(), s = o.scaleY, weight = Number(o.fontWeight)
+        return {
+            kind: "text", name: o.text.replace(/\s+/g, " ").slice(0, 40), x, y, width: o.width * s, height: o.height * s, angle: o.angle, paragraphs,
+            font: primaryFont(o.fontFamily), size: o.fontSize * s, bold: weight ? weight >= 600 : o.fontWeight === "bold", italic: o.fontStyle === "italic", underline: o.underline, strike: o.linethrough,
+            align: o.textAlign, lineHeight: o.lineHeight, spacing: o.charSpacing, opacity: o.opacity,
+            fill: blend ?? { rgb: toHex(color), alpha: rgba(color)[3] / 255 }
         }
     }
 

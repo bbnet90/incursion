@@ -9,15 +9,16 @@ import { fitRect } from "./snap.ts"
 import { deleteDesign, lastDesign, listDesigns, loadDesign, loadMade, saveDesign, saveMade } from "./store.ts"
 import { AI_MODELS, askDesign } from "./ai.ts"
 import { DESIGNS, RATIOS, ratioSize, SIZES } from "./templates.ts"
-import { BLENDS, FRAMES, isClosedShape, LOOKS, newId, safeBlend } from "./editor.ts"
+import { BLENDS, FRAMES, isClosedShape, LOOKS, newId, safeBlend, rgba } from "./editor.ts"
 import type { Editor, LookId } from "./editor.ts"
 import { dataURL, encode, Photo } from "./pictures.ts"
 import { DEFAULT_CURVE, safeCurve, sampleCurvePath } from "./tone.ts"
 import type { Curve } from "./tone.ts"
 import { makePDF, pointsOf } from "./pdf.ts"
 import type { PDFPage } from "./pdf.ts"
+import { fitSlide, makePPTX } from "./pptx.ts"
 import { makeZip } from "./zip.ts"
-import { BRUSHES, rgba } from "./tools.ts"
+import { BRUSHES } from "./tools.ts"
 import type { FabricObject, GroupProps, PathProps } from "fabric"
 import type { Background, Blend, Card, Design, Direction, Made, ObjectData, Page, Project, Row, State, Step, TextRow, ToolName, XY } from "./types.ts"
 import type { Tools } from "./tools.ts"
@@ -58,7 +59,7 @@ interface Live {
     undo?: HTMLButtonElement; redo?: HTMLButtonElement; zoom?: HTMLOutputElement
     barFor?: string; barLanguage?: string; thumbsStarted?: boolean; warned?: boolean
 }
-interface EditorState { panel: string | null; type: string; scale: number; transparent: boolean; quality: number; drawShapes: boolean; pages: "this" | "all" | null }
+interface EditorState { panel: string | null; type: string; scale: number; transparent: boolean; editableText: boolean; quality: number; drawShapes: boolean; pages: "this" | "all" | null }
 
 const PALETTE = ["#000000", "#5f6368", "#b3261e", "#e4572e", "#f5a524", "#ffd21f", "#2e9e5b", "#0b7a5c", "#1677c9", "#1d2a44",
     "#ffffff", "#d5d9dc", "#f28f79", "#ffc9a9", "#fbe6a2", "#d9f24b", "#bfe8cf", "#9adbe8", "#c9b6ff", "#f5b5d0"]
@@ -93,7 +94,7 @@ const hexOf = (fill: unknown): string => {
 }
 
 export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
-    const state: EditorState = { panel: "templates", type: "png", scale: 1, transparent: false, quality: 92, drawShapes: false, pages: null }
+    const state: EditorState = { panel: "templates", type: "png", scale: 1, transparent: false, editableText: true, quality: 92, drawShapes: false, pages: null }
     const live: Live = {}
     let popup: PopupState | null = null, toastTimer: ReturnType<typeof setTimeout> | null = null, thumbs: ThumbCard[] | null = null
     let generation = 0 // changes with every new design, so late photos do not land on it
@@ -485,7 +486,7 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
     }
 
     // ---- download ----
-    const whichPages = (): "this" | "all" => editor.pages.length > 1 ? (state.pages ?? (state.type === "pdf" ? "all" : "this")) : "this"
+    const whichPages = (): "this" | "all" => editor.pages.length > 1 ? (state.pages ?? (["pdf", "pptx"].includes(state.type) ? "all" : "this")) : "this"
 
     function downloadBox() {
         const box = h("div")
@@ -494,12 +495,14 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
             const scope = whichPages()
             box.replaceChildren(...[
                 h("h2", {}, t("fileType")),
-                h("div", { class: "choice" }, ["png", "jpg", "webp", "svg", "pdf"].map(type => h("button", { type: "button", "aria-pressed": String(state.type === type), onclick: () => { state.type = type; state.pages = null; draw() } }, type.toUpperCase(), h("small", {}, t(type + "Hint"))))),
+                h("div", { class: "choice" }, ["png", "jpg", "webp", "svg", "pdf", "pptx"].map(type => h("button", { type: "button", "aria-pressed": String(state.type === type), onclick: () => { state.type = type; state.pages = null; draw() } }, type.toUpperCase(), h("small", {}, t(type + "Hint"))))),
                 multi && h("h2", {}, t("pages")),
                 multi && h("div", { class: "choice" }, (["this", "all"] as const).map(mode => h("button", { type: "button", "aria-pressed": String(scope === mode), onclick: () => { state.pages = mode; draw() } }, t(mode === "this" ? "thisPage" : "allPages")))),
-                state.type !== "svg" && state.type !== "pdf" && slider(t("scale"), state.scale, .5, 3, .5, v => { state.scale = v }, v => `${Math.round(editor.page.width * v)} × ${Math.round(editor.page.height * v)}`),
+                !["svg", "pdf", "pptx"].includes(state.type) && slider(t("scale"), state.scale, .5, 3, .5, v => { state.scale = v }, v => `${Math.round(editor.page.width * v)} × ${Math.round(editor.page.height * v)}`),
                 ["jpg", "webp"].includes(state.type) && slider(t("quality"), state.quality, 30, 100, 1, v => { state.quality = v }),
-                state.type !== "jpg" && state.type !== "pdf" && check(t("transparent"), state.transparent, v => { state.transparent = v }),
+                !["jpg", "pdf", "pptx"].includes(state.type) && check(t("transparent"), state.transparent, v => { state.transparent = v }),
+                state.type === "pptx" && check(t("pptxText"), state.editableText, v => { state.editableText = v }),
+                state.type === "pptx" && h("p", { class: "hint" }, t("pptxNote")),
                 h("button", { class: "main wide", type: "button", style: "margin-top:12px", onclick: download }, svg("download"), t("download")),
                 h("button", { class: "plain wide", type: "button", style: "margin-top:8px", onclick: copyImage }, svg("clipboard"), t("copyImage"))].filter(Boolean) as HTMLElement[])
         }
@@ -581,6 +584,11 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
                     pdfPages.push({ jpeg, pixelWidth: el.width, pixelHeight: el.height, width, height })
                 }
                 return await saveBlob(makePDF(pdfPages, editor.title || t("untitled")), base + ".pdf")
+            }
+            if (type === "pptx") {
+                const slides = [], first = editor.pages[indices[0]].page, { width, height } = first
+                for (const i of indices) slides.push(fitSlide(await editor.pageToSlide(i, state.editableText), editor.pages[i].page, first))
+                return await saveBlob(makePPTX(slides, width, height, editor.title || t("untitled")), base + ".pptx")
             }
             if (type === "svg") {
                 if (indices.length === 1) return await saveBlob(new Blob([await editor.pageToSVG(indices[0], state.transparent)], { type: "image/svg+xml" }), base + ".svg")
@@ -893,6 +901,10 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
             h("p", { class: "hint" }, t("layerModeHint")), h("div", { id: "list" }, layerRows())
         ],
         page: () => [
+            h("h2", {}, t("pages")),
+            h("div", { class: "page-grid" }, pageButtons()),
+            h("button", { class: "plain wide", type: "button", onclick: pageAct(() => editor.addPage()) }, svg("file-plus"), t("addPage")),
+            pageActions(),
             h("h2", {}, t("pageShape")), ...ratioPart((w, ht) => { editor.resizePage(w, ht); drawPanel() }, editor.page),
             h("h2", {}, t("pageSize")), sizeForm(t("done"), (width, height) => { editor.resizePage(width, height); drawPanel() }, editor.page),
             h("h2", {}, t("pageColor")),
@@ -914,6 +926,7 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
         panel.dataset.name = state.panel
         panel.replaceChildren(h("button", { class: "fold", type: "button", "aria-label": t("hideMenu"), onclick: () => showPanel(null) }, svg("chevron-down"), t("hideMenu")), ...panels[state.panel]().filter(Boolean) as (Node | string)[])
         panel.scrollTop = same ? top : 0
+        if (state.panel === "page") refreshPageThumbs()
     }
 
     // Ready page shapes, and a field for any other one. `now` is the page that changes, or nothing for a new page.
@@ -1408,6 +1421,20 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
         live.zoom = out
     }
 
+    const pageAct = (fn: () => unknown) => () => { if (tools.crop) tools.cancelCrop(); fn() }
+
+    const pageButtons = () => editor.pages.map((st, i) => {
+        const label = t("pageNumber", String(i + 1))
+        return h("button", { class: "page-thumb", type: "button", title: label, "aria-label": label, "aria-current": i === editor.pageIndex ? "page" : null, "data-page": i, onclick: pageAct(() => editor.goTo(i)) },
+            h("img", { src: pageThumbs.get(st) ?? "", alt: "" }), h("span", { class: "num" }, String(i + 1)))
+    })
+
+    const pageActions = () => h("div", { class: "page-actions" },
+        button("chevron-left", t("movePageLeft"), pageAct(() => editor.movePage(-1)), { disabled: editor.pageIndex === 0 }),
+        button("chevron-right", t("movePageRight"), pageAct(() => editor.movePage(1)), { disabled: editor.pageIndex >= editor.pages.length - 1 }),
+        button("copy", t("duplicatePage"), pageAct(() => editor.copyPage())),
+        button("trash-2", t("deletePage"), pageAct(() => editor.removePage()), { disabled: editor.pages.length <= 1 }))
+
     function drawPages() {
         const strip = $("pages")!
         const show = editor.pages.length > 1
@@ -1419,33 +1446,24 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
             if (toggled) editor.resize()
             return
         }
-        const act = (fn: () => unknown) => () => { if (tools.crop) tools.cancelCrop(); fn() }
-        const list = h("div", { class: "page-list" }, editor.pages.map((st, i) => {
-            const current = i === editor.pageIndex
-            const label = t("pageNumber", String(i + 1))
-            return h("button", { class: "page-thumb", type: "button", title: label, "aria-label": label, "aria-current": current ? "page" : null, onclick: act(() => editor.goTo(i)) },
-                h("img", { src: pageThumbs.get(st) ?? "", alt: "" }), h("span", { class: "num" }, String(i + 1)))
-        }))
-        const actions = h("div", { class: "page-actions" },
-            button("chevron-left", t("movePageLeft"), act(() => editor.movePage(-1)), { disabled: editor.pageIndex === 0 }),
-            button("chevron-right", t("movePageRight"), act(() => editor.movePage(1)), { disabled: editor.pageIndex >= editor.pages.length - 1 }),
-            button("copy", t("duplicatePage"), act(() => editor.copyPage())),
-            button("trash-2", t("deletePage"), act(() => editor.removePage()), { disabled: editor.pages.length <= 1 }))
-        strip.replaceChildren(list, actions)
+        const list = h("div", { class: "page-list" }, pageButtons())
+        strip.replaceChildren(list, pageActions())
         list.querySelector("[aria-current]")?.scrollIntoView?.({ block: "nearest", inline: "nearest" })
         if (toggled) editor.resize()
         refreshPageThumbs()
     }
 
+    const pagesSeen = () => editor.pages.length > 1 || state.panel === "page"
+
     function refreshPageThumbs() {
-        if (editor.pages.length <= 1) return
+        if (!pagesSeen()) return
         if (pageThumbTask) { pageThumbAgain = true; return }
         const work = async () => {
             const gen = generation
             do {
                 pageThumbAgain = false
                 for (let i = 0; i < editor.pages.length; i++) {
-                    if (gen !== generation || editor.pages.length <= 1) return
+                    if (gen !== generation || !pagesSeen()) return
                     const st = editor.pages[i]
                     if (!st || pageThumbs.has(st)) continue
                     if (i === editor.pageIndex && (editor.active as IText | undefined)?.isEditing) continue
@@ -1459,8 +1477,8 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
                     if (gen !== generation) return
                     if (url) {
                         pageThumbs.set(st, url)
-                        const img = $("pages")?.querySelectorAll<HTMLImageElement>(".page-thumb img")[i]
-                        if (img && editor.pages[i] === st) img.src = url
+                        // In the strip and in the Page menu
+                        if (editor.pages[i] === st) document.querySelectorAll<HTMLImageElement>(`[data-page="${i}"] img`).forEach(img => { img.src = url })
                     }
                     await new Promise(r => setTimeout(r))
                 }
@@ -1795,7 +1813,7 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
         }
         else refreshPageThumbs()
     })
-    editor.addEventListener("pages", () => { drawPages(); drawRulers() })
+    editor.addEventListener("pages", () => { drawPages(); drawRulers(); if (state.panel === "page") drawPanel() })
     editor.addEventListener("view", () => { if (live.zoom) live.zoom.textContent = Math.round(editor.zoom * 100) + "%"; drawRulers() })
     editor.addEventListener("ruler", syncRulerVisibility)
     editor.addEventListener("tool", () => { closePopup(); drawBar(); drawView(); if (["draw", "shapes"].includes(state.panel!)) drawPanel() })
