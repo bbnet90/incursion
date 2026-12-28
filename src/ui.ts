@@ -62,7 +62,7 @@ interface EditorState { panel: string | null; type: string; scale: number; trans
 
 const PALETTE = ["#000000", "#5f6368", "#b3261e", "#e4572e", "#f5a524", "#ffd21f", "#2e9e5b", "#0b7a5c", "#1677c9", "#1d2a44",
     "#ffffff", "#d5d9dc", "#f28f79", "#ffc9a9", "#fbe6a2", "#d9f24b", "#bfe8cf", "#9adbe8", "#c9b6ff", "#f5b5d0"]
-const BRUSH_ICONS: Record<string, string> = { pencil: "pencil", brush: "brush", calligraphy: "pen-tool", marker: "highlighter", crayon: "palette", spray: "spray-can", watercolor: "droplets" }
+const BRUSH_ICONS: Record<string, string> = { pencil: "pencil", brush: "brush", calligraphy: "pen-tool", marker: "highlighter", dotted: "ellipsis", crayon: "palette", charcoal: "pen-line", drybrush: "paintbrush", spray: "spray-can", airbrush: "wind", watercolor: "droplets", neon: "zap", sketch: "waypoints", confetti: "party-popper" }
 const TOOLS: [ToolName, string][] = [["select", "mouse-pointer-2"], ["lasso", "lasso"], ["erase", "eraser"], ["fill", "paint-bucket"], ["gradient", "blend"], ["pick", "pipette"], ["text", "type"], ["pan", "hand"], ["zoom", "zoom-in"]]
 
 const $ = (id: string) => document.getElementById(id)
