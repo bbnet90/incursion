@@ -2231,3 +2231,127 @@ test("moving, turning and sizing several chosen things at once: saved in the rig
     assert.equal((await state()).chosen, 1)
     clean()
 })
+
+test("new brushes: one named object near the stroke, undo removes it, reload brings it back", async () => {
+    const added = ["dotted", "charcoal", "drybrush", "airbrush", "neon", "sketch", "confetti"]
+    await panel("Draw")
+    const labels = await page.locator("#panel .grid.four").first().locator("button").allTextContents()
+    assert.deepEqual(labels.map(s => s.trim()), [
+        "Pencil", "Brush", "Calligraphy", "Marker", "Dotted", "Crayon", "Charcoal",
+        "Dry brush", "Spray", "Airbrush", "Watercolour", "Neon", "Sketchy", "Confetti"
+    ])
+    let n = 0
+    for (const brush of added) {
+        await use("draw", { brush, size: 40, color1: "#0000ff", color2: "#ffaa00", opacity: 1 })
+        const y = 100 + n * 140
+        await drag([[200, y], [500, y], [800, y]])
+        await settle()
+        n++
+        const list = await objects()
+        assert.equal(list.length, n, brush)
+        const o = list[n - 1], h = o.height * o.scaleY
+        assert.equal(o.kind, "stroke", brush)
+        assert.equal(o.name, brush, brush)
+        assert.ok(o.top > y - 65 && o.top + h < y + 65, `${brush} ${o.top} ${h}`)
+        const blue = await run(y => {
+            const d = studio.editor.render().getContext("2d").getImageData(300, y - 15, 300, 30).data
+            let k = 0
+            for (let i = 0; i < d.length; i += 4) if (d[i + 2] > d[i] + 20) k++
+            return k / (d.length / 4)
+        }, y)
+        assert.ok(blue > .05, `${brush} ${blue}`)
+    }
+    await page.waitForTimeout(1100)
+    await page.reload()
+    await page.waitForSelector("html[data-ready]")
+    assert.deepEqual((await objects()).map(o => o.name), added)
+    await page.keyboard.press("Control+z")
+    await settle()
+    assert.equal((await objects()).length, added.length - 1)
+    clean()
+})
+
+test("dotted is a Path with gaps between the dots, exports to SVG and reloads cleanly", async () => {
+    await use("draw", { brush: "dotted", size: 40, color1: "#0000ff" })
+    await drag([[200, 400], [800, 400]])
+    await settle()
+    let [o] = await objects()
+    assert.equal(o.type, "Path")
+    assert.deepEqual(o.strokeDashArray, [0, 72])
+    assert.equal(o.strokeLineCap, "round")
+    const scan = await run(() => {
+        const d = studio.editor.render().getContext("2d").getImageData(200, 400, 560, 1).data
+        let dots = 0, gaps = 0
+        for (let i = 0; i < d.length; i += 4) {
+            if (d[i + 2] > 200 && d[i] < 50) dots++
+            if (d[i] > 240 && d[i + 1] > 240 && d[i + 2] > 240) gaps++
+        }
+        return { dots, gaps, svg: studio.editor.toSVG() }
+    })
+    assert.ok(scan.dots > 100 && scan.gaps > 100, JSON.stringify({ dots: scan.dots, gaps: scan.gaps }))
+    assert.match(scan.svg, /stroke-dasharray:\s*0 72/)
+    assert.match(scan.svg, /stroke-linecap[=:]\s*"?round/)
+    // A single tap leaves one dot.
+    await click(500, 600)
+    await settle()
+    const tapBlue = await pixel(500, 600)
+    assert.ok(tapBlue[2] > tapBlue[0] + 100, String(tapBlue))
+    assert.deepEqual(await pixel(535, 600), [255, 255, 255, 255])
+    const reopened = await run(async () => {
+        await studio.editor.open(await studio.editor.project())
+        return studio.editor.objects[0].strokeDashArray
+    })
+    assert.deepEqual(reopened, [0, 72])
+    clean()
+})
+
+test("neon is lighter in the middle than at the edge of its colour", async () => {
+    await use("draw", { brush: "neon", size: 40, color1: "#0000ff" })
+    await drag([[200, 500], [800, 500]])
+    await settle()
+    const luma = ([r, g, b]) => 0.2126 * r + 0.7152 * g + 0.0722 * b
+    const mid = await pixel(500, 500)
+    const edge = await pixel(500, 510)
+    assert.ok(mid[2] > 200 && edge[2] > 200, `${mid} / ${edge}`)
+    assert.ok(luma(mid) > luma(edge) + 80, `${mid} / ${edge}`)
+    clean()
+})
+
+test("charcoal over the same line twice keeps empty grains empty and darkens the rest", async () => {
+    await use("draw", { brush: "charcoal", size: 40, color1: "#000000" })
+    const sample = () => run(() => [...studio.editor.render().getContext("2d").getImageData(300, 385, 400, 30).data])
+    await drag([[250, 400], [750, 400]])
+    await settle()
+    const first = await sample()
+    const empty = []
+    let filled = 0, sum1 = 0
+    for (let i = 0; i < first.length; i += 4) {
+        if (first[i] === 255 && first[i + 1] === 255 && first[i + 2] === 255) empty.push(i)
+        else if (first[i] < 220) { filled++; sum1 += first[i] }
+    }
+    assert.ok(empty.length > 500 && filled > 500, `${empty.length} / ${filled}`)
+    await drag([[250, 400], [750, 400]])
+    await settle()
+    const second = await sample()
+    const stayed = empty.filter(i => second[i] === 255 && second[i + 1] === 255 && second[i + 2] === 255).length
+    assert.equal(stayed, empty.length, "empty grains must stay empty")
+    let sum2 = 0
+    for (let i = 0; i < first.length; i += 4) if (first[i] < 220) sum2 += second[i]
+    assert.ok(sum2 / filled < sum1 / filled, `${sum2 / filled} < ${sum1 / filled}`)
+    clean()
+})
+
+test("changing the tool in the middle of a stroke adds nothing", async () => {
+    for (const brush of ["dotted", "neon", "charcoal"]) {
+        await use("draw", { brush, size: 40, color1: "#0000ff" })
+        await page.mouse.move(...await at(200, 400))
+        await page.mouse.down()
+        await page.mouse.move(...await at(500, 400), { steps: 6 })
+        await page.keyboard.press("v")
+        await page.mouse.move(...await at(700, 400), { steps: 4 })
+        await page.mouse.up()
+        await settle()
+        assert.equal((await objects()).length, 0, brush)
+    }
+    clean()
+})

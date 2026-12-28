@@ -93,6 +93,13 @@ import i_wand_sparkles from "lucide-static/icons/wand-sparkles.svg"
 import i_venetian_mask from "lucide-static/icons/venetian-mask.svg"
 import i_crosshair from "lucide-static/icons/crosshair.svg"
 import i_rotate_ccw from "lucide-static/icons/rotate-ccw.svg"
+import i_ellipsis from "lucide-static/icons/ellipsis.svg"
+import i_pen_line from "lucide-static/icons/pen-line.svg"
+import i_paintbrush from "lucide-static/icons/paintbrush.svg"
+import i_wind from "lucide-static/icons/wind.svg"
+import i_zap from "lucide-static/icons/zap.svg"
+import i_waypoints from "lucide-static/icons/waypoints.svg"
+import i_party_popper from "lucide-static/icons/party-popper.svg"
 
 // Lucide icons, ISC licence.
 const ICONS: Record<string, string> = {
@@ -191,6 +198,13 @@ const ICONS: Record<string, string> = {
     "venetian-mask": i_venetian_mask,
     "crosshair": i_crosshair,
     "rotate-ccw": i_rotate_ccw,
+    "ellipsis": i_ellipsis,
+    "pen-line": i_pen_line,
+    "paintbrush": i_paintbrush,
+    "wind": i_wind,
+    "zap": i_zap,
+    "waypoints": i_waypoints,
+    "party-popper": i_party_popper,
 }
 
 export const icon = (name: string): string => ICONS[name].replace(/<!--.*?-->/s, "").replace("<svg", '<svg aria-hidden="true"')

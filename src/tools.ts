@@ -10,8 +10,8 @@ import { Photo } from "./pictures.ts"
 import { floodMask, growMask, maskBounds, maskToImage, trimBounds } from "./raster.ts"
 import { polygonPath, shapePath } from "./shapes.ts"
 
-export const BRUSHES = ["pencil", "brush", "calligraphy", "marker", "crayon", "spray", "watercolor"]
-const STAMPED = new Set(["crayon", "spray", "watercolor"])
+export const BRUSHES = ["pencil", "brush", "calligraphy", "marker", "dotted", "crayon", "charcoal", "drybrush", "spray", "airbrush", "watercolor", "neon", "sketch", "confetti"]
+const STAMPED = new Set(["crayon", "charcoal", "drybrush", "spray", "airbrush", "watercolor", "neon", "sketch", "confetti"])
 const OPEN = new Set(["line", "curve"])
 const MASK_MAX = 1500
 const RETOUCH_TOOLS = new Set<ToolName>(["clone", "heal", "mask"])
@@ -25,6 +25,32 @@ export function rgba(color: string): number[] {
 }
 
 const hex = ([r, g, b]: Iterable<number>): string => "#" + [r, g, b].map(v => v.toString(16).padStart(2, "0")).join("")
+
+// Deterministic value noise for charcoal so the paper grain stays put across strokes.
+function hash2(x: number, y: number): number {
+    let h = Math.imul(x, 374761393) + Math.imul(y, 668265263)
+    h = Math.imul(h ^ (h >>> 13), 1274126177)
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296
+}
+
+function paperNoise(x: number, y: number): number {
+    const xi = Math.floor(x), yi = Math.floor(y)
+    const xf = x - xi, yf = y - yi
+    const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf)
+    const a = hash2(xi, yi), b = hash2(xi + 1, yi)
+    const c = hash2(xi, yi + 1), d = hash2(xi + 1, yi + 1)
+    return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v
+}
+
+function paperTooth(px: number, py: number): number {
+    return paperNoise(px * .22, py * .22) * .55 + paperNoise(px * .55 + 17, py * .45 + 31) * .25 + hash2(px, py) * .2
+}
+
+// Mix an RGB colour toward white (amount > 0) or black (amount < 0).
+function shade([r, g, b]: number[], amount: number): string {
+    const mix = (v: number): number => Math.round(amount >= 0 ? v + (255 - v) * amount : v * (1 + amount))
+    return `rgb(${mix(r)},${mix(g)},${mix(b)})`
+}
 
 function smooth(points: XY[]): string {
     if (points.length === 1) return `M ${points[0].x} ${points[0].y} l 0.01 0`
@@ -57,6 +83,10 @@ interface CropState {
 interface PinchStart { middle: XY; gap: number; view: TMat2D }
 interface PrivateCanvas { mainTouchId?: number; _onTouchEnd(e: TouchEvent): void }
 interface DragBox extends Box { flipX?: boolean; flipY?: boolean }
+interface Bristle {
+    offset: number; width: number; alpha: number
+    phase: number; freq: number; duty: number; last?: XY
+}
 
 export class Tools {
     declare editor: Editor
@@ -75,6 +105,13 @@ export class Tools {
     declare sheet: HTMLCanvasElement | null
     declare sheetScale: number
     declare rest: number
+    declare rgb: number[]
+    declare airSpot?: HTMLCanvasElement
+    declare bristles?: Bristle[]
+    declare dryNormal?: XY
+    declare dryDist: number
+    declare sketchPoints?: XY[]
+    declare confettiPalette?: string[]
     declare cutTarget: FabricObject | null
     declare pixels?: Promise<void>
     declare retouchUid: string | null
@@ -184,12 +221,22 @@ export class Tools {
         addEventListener("touchcancel", done)
     }
 
+    #clearStroke(): void {
+        this.points = null
+        this.sheet = null
+        this.airSpot = undefined
+        this.bristles = undefined
+        this.dryNormal = undefined
+        this.sketchPoints = undefined
+        this.confettiPalette = undefined
+    }
+
     // Forget what the first finger began. The corners of a free polygon stay.
     #interrupt(): void {
         this.pan = this.tap = null
         this.#cancelRetouchStroke()
         if (this.crop?.drag) Object.assign(this.crop, { box: this.crop.drag.box, drag: null })
-        if (this.name !== "polygon") { this.points = null; this.#clear() }
+        if (this.name !== "polygon") { this.#clearStroke(); this.#clear() }
         this.editor.cancelDrag()
     }
 
@@ -197,7 +244,7 @@ export class Tools {
         if (this.name === name && name !== "select") return
         if (this.crop) this.cancelCrop()
         this.#cancelRetouchStroke()
-        this.points = null
+        this.#clearStroke()
         this.cutTarget = null
         if (!RETOUCH_TOOLS.has(name)) {
             this.retouchUid = null
@@ -357,6 +404,10 @@ export class Tools {
         const { brush, size, opacity } = this.options, color = this.color
         const common = { kind: "stroke", name: brush, opacity }
         if (brush === "calligraphy") return new Path(nib(points, size), { ...common, fill: color, stroke: color, strokeWidth: .5, strokeLineJoin: "round" })
+        if (brush === "dotted") return new Path(smooth(points), {
+            ...common, fill: null, stroke: color, strokeWidth: size,
+            strokeLineCap: "round", strokeLineJoin: "round", strokeDashArray: [0, size * 1.8]
+        })
         return new Path(smooth(points), {
             ...common, fill: null, stroke: color, strokeWidth: size,
             strokeLineCap: brush === "marker" ? "square" : "round", strokeLineJoin: "round",
@@ -391,24 +442,85 @@ export class Tools {
             if (brush === "calligraphy") return ctx.fill(new Path2D(nib(this.points!, size)))
             ctx.lineCap = brush === "marker" ? "square" : "round"
             ctx.lineWidth = size
+            if (brush === "dotted") ctx.setLineDash([0, size * 1.8])
             ctx.stroke(new Path2D(smooth(this.points!)))
         })
     }
 
-    // Crayon, spray and watercolour are painted as pixels on a sheet as big as the page.
+    // Pixel brushes are painted on a sheet as big as the page.
     #startStamp(p: XY): void {
-        const { width, height } = this.editor.page
+        const { width, height } = this.editor.page, { brush, size, color1, color2 } = this.options
         this.sheetScale = Math.min(1, 2500 / Math.max(width, height))
         this.sheet = canvasOf(width * this.sheetScale, height * this.sheetScale)
         this.rest = 0
+        this.rgb = rgba(this.color)
+        const s = this.sheetScale, r = Math.max(1, size / 2) * s
+        if (brush === "airbrush") {
+            const d = Math.ceil(r * 2) + 2, half = d / 2
+            const spot = canvasOf(d, d), sg = spot.getContext("2d")!
+            const [cr, cg, cb] = this.rgb
+            const paint = sg.createRadialGradient(half, half, 0, half, half, r)
+            paint.addColorStop(0, `rgba(${cr},${cg},${cb},1)`)
+            paint.addColorStop(.25, `rgba(${cr},${cg},${cb},.78)`)
+            paint.addColorStop(.5, `rgba(${cr},${cg},${cb},.38)`)
+            paint.addColorStop(.75, `rgba(${cr},${cg},${cb},.11)`)
+            paint.addColorStop(1, `rgba(${cr},${cg},${cb},0)`)
+            sg.fillStyle = paint
+            sg.fillRect(0, 0, d, d)
+            this.airSpot = spot
+        } else if (brush === "drybrush") {
+            const count = Math.round(12 + Math.min(1, Math.max(0, (size - 1) / 150)) * 28)
+            this.bristles = Array.from({ length: count }, (_, i) => {
+                const even = count > 1 ? -.9 + (1.8 * i) / (count - 1) : 0
+                const offset = Math.max(-1, Math.min(1, even + (Math.random() - .5) * (1.8 / count)))
+                return {
+                    offset,
+                    width: Math.max(.7 * s, r * (.045 + Math.random() * .085)),
+                    alpha: .35 + Math.random() * .55,
+                    phase: Math.random() * Math.PI * 2,
+                    freq: (.02 + Math.random() * .035) / s,
+                    duty: -.35 + Math.random() * .65
+                }
+            })
+            this.dryNormal = undefined
+            this.dryDist = 0
+        } else if (brush === "sketch") {
+            this.sketchPoints = [{ x: p.x * s, y: p.y * s }]
+            this.rest = Math.max(2, size * .25) * s
+        } else if (brush === "confetti") {
+            const c1 = rgba(color1), c2 = rgba(color2)
+            this.confettiPalette = [
+                shade(c1, 0), shade(c1, .38), shade(c1, -.32),
+                shade(c2, 0), shade(c2, .38), shade(c2, -.32)
+            ]
+        }
         this.#stamp(p, p)
     }
 
     #stamp(a: XY, b: XY): void {
         const g = this.sheet!.getContext("2d")!, s = this.sheetScale, { brush } = this.options
         const r = Math.max(1, this.options.size / 2) * s
-        const gap = Math.max(.6, r * ({ spray: .5, crayon: .16, watercolor: .22 } as Record<string, number>)[brush])
+        if (brush === "neon") return this.#drawNeon(g, s)
+        if (brush === "charcoal") return this.#stampCharcoal(g, a, b, s, r)
+        if (brush === "drybrush") return this.#stampDrybrush(g, a, b, s, r)
+        if (brush === "sketch") return this.#stampSketch(g, a, b, s)
+        if (brush === "confetti") return this.#stampConfetti(g, a, b, s, r)
         const length = Math.hypot(b.x - a.x, b.y - a.y) * s
+        if (brush === "airbrush") {
+            const spot = this.airSpot!, half = spot.width / 2
+            const airGap = Math.max(.5, r * .15)
+            g.globalAlpha = .08
+            let at = length ? this.rest : 0
+            for (; at <= length; at += airGap) {
+                const t = length ? at / length : 0
+                const x = (a.x + (b.x - a.x) * t) * s, y = (a.y + (b.y - a.y) * t) * s
+                g.drawImage(spot, x - half, y - half)
+            }
+            g.globalAlpha = 1
+            this.rest = at - length
+            return
+        }
+        const gap = Math.max(.6, r * ({ spray: .5, crayon: .16, watercolor: .22 } as Record<string, number>)[brush])
         g.fillStyle = this.color
         let at = length ? this.rest : 0
         for (; at <= length; at += gap) {
@@ -438,6 +550,233 @@ export class Tools {
         this.rest = at - length
     }
 
+    #stampCharcoal(g: CanvasRenderingContext2D, a: XY, b: XY, s: number, r: number): void {
+        const sheet = g.canvas, [cr, cg, cb] = this.rgb
+        const gap = Math.max(1, r * .45)
+        const length = Math.hypot(b.x - a.x, b.y - a.y) * s
+        const pad = Math.ceil(r * 1.15) + 1
+        const x0 = Math.max(0, Math.floor(Math.min(a.x, b.x) * s - pad))
+        const y0 = Math.max(0, Math.floor(Math.min(a.y, b.y) * s - pad))
+        const x1 = Math.min(sheet.width, Math.ceil(Math.max(a.x, b.x) * s + pad))
+        const y1 = Math.min(sheet.height, Math.ceil(Math.max(a.y, b.y) * s + pad))
+        const bw = x1 - x0, bh = y1 - y0
+        if (bw <= 0 || bh <= 0) {
+            if (length) this.rest = ((this.rest - length) % gap + gap) % gap
+            return
+        }
+        const img = g.getImageData(x0, y0, bw, bh), data = img.data
+        const inner = r * .65, maxR = r * 1.14, maxR2 = maxR * maxR
+        let at = length ? this.rest : 0
+        for (; at <= length; at += gap) {
+            const t = length ? at / length : 0
+            const cx = (a.x + (b.x - a.x) * t) * s, cy = (a.y + (b.y - a.y) * t) * s
+            const sx0 = Math.max(x0, Math.floor(cx - maxR))
+            const sy0 = Math.max(y0, Math.floor(cy - maxR))
+            const sx1 = Math.min(x1, Math.ceil(cx + maxR))
+            const sy1 = Math.min(y1, Math.ceil(cy + maxR))
+            for (let py = sy0; py < sy1; py++) {
+                const dy = py - cy, dy2 = dy * dy
+                for (let px = sx0; px < sx1; px++) {
+                    const dx = px - cx, d2 = dx * dx + dy2
+                    if (d2 > maxR2) continue
+                    // Fixed paper texture: valley pixels stay empty no matter how often you pass over them.
+                    const tooth = paperTooth(px, py)
+                    if (tooth < .46) continue
+                    const dist = Math.sqrt(d2)
+                    const edge = r * (.86 + .28 * paperNoise(px * .14 + 7, py * .14 + 13))
+                    if (dist > edge) continue
+                    const fall = dist <= inner ? 1 : (edge - dist) / Math.max(.001, edge - inner)
+                    const strength = Math.min(1, (tooth - .46) / .3)
+                    const srcA = .38 * strength * fall
+                    if (srcA <= 0) continue
+                    const idx = ((py - y0) * bw + (px - x0)) * 4
+                    const dstA = data[idx + 3] / 255
+                    data[idx] = cr
+                    data[idx + 1] = cg
+                    data[idx + 2] = cb
+                    data[idx + 3] = Math.round((srcA + dstA * (1 - srcA)) * 255)
+                }
+            }
+        }
+        g.putImageData(img, x0, y0)
+        this.rest = at - length
+    }
+
+    #stampDrybrush(g: CanvasRenderingContext2D, a: XY, b: XY, s: number, r: number): void {
+        const bristles = this.bristles!
+        const gap = Math.max(1.5, r * .25)
+        const dx = (b.x - a.x) * s, dy = (b.y - a.y) * s
+        const length = Math.hypot(dx, dy)
+        g.strokeStyle = g.fillStyle = this.color
+        g.lineCap = "round"
+        if (!length) {
+            const x = a.x * s, y = a.y * s
+            for (const br of bristles) {
+                g.globalAlpha = br.alpha * (Math.abs(br.offset) < .75 ? 1 : .6)
+                g.beginPath(); g.arc(x + br.offset * r, y, br.width / 2, 0, Math.PI * 2); g.fill()
+            }
+            g.globalAlpha = 1
+            return
+        }
+        const tnx = -dy / length, tny = dx / length
+        if (!this.dryNormal) {
+            this.dryNormal = { x: tnx, y: tny }
+            for (const br of bristles) br.last = { x: a.x * s + tnx * br.offset * r, y: a.y * s + tny * br.offset * r }
+        }
+        let at = this.rest
+        let prevAt = 0
+        for (; at <= length; at += gap) {
+            const stepLen = at - prevAt
+            prevAt = at
+            this.dryDist += stepLen
+            const blend = Math.min(1, Math.max(.2, stepLen / Math.max(4, r * .8)))
+            let nx = this.dryNormal.x + (tnx - this.dryNormal.x) * blend
+            let ny = this.dryNormal.y + (tny - this.dryNormal.y) * blend
+            const nl = Math.hypot(nx, ny)
+            if (nl > .001) { nx /= nl; ny /= nl } else { nx = tnx; ny = tny }
+            this.dryNormal.x = nx
+            this.dryNormal.y = ny
+            const t = at / length
+            const cx = a.x * s + dx * t, cy = a.y * s + dy * t
+            for (const br of bristles) {
+                const tx = cx + nx * br.offset * r, ty = cy + ny * br.offset * r
+                const last = br.last!
+                const wave = Math.sin(this.dryDist * br.freq + br.phase) + .45 * Math.sin(this.dryDist * br.freq * 2.13 + br.phase * 1.7)
+                const wet = Math.max(0, Math.min(1, (wave - br.duty) / .45))
+                if (wet > .04) {
+                    g.globalAlpha = br.alpha * wet
+                    g.lineWidth = br.width
+                    g.beginPath(); g.moveTo(last.x, last.y); g.lineTo(tx, ty); g.stroke()
+                }
+                br.last = { x: tx, y: ty }
+            }
+        }
+        this.rest = at - length
+        g.globalAlpha = 1
+    }
+
+    // Redraw the whole stroke per move so layered translucent glows never show darker joints.
+    #drawNeon(g: CanvasRenderingContext2D, s: number): void {
+        const pts = this.points!, size = this.options.size * s
+        const [cr, cg, cb] = this.rgb
+        const wr = Math.round(cr + (255 - cr) * .75)
+        const wg = Math.round(cg + (255 - cg) * .75)
+        const wb = Math.round(cb + (255 - cb) * .75)
+        g.clearRect(0, 0, g.canvas.width, g.canvas.height)
+        g.lineCap = "round"
+        g.lineJoin = "round"
+        g.globalAlpha = 1
+        g.beginPath()
+        if (pts.length === 1) {
+            g.moveTo(pts[0].x * s, pts[0].y * s)
+            g.lineTo(pts[0].x * s + .01, pts[0].y * s)
+        } else {
+            g.moveTo(pts[0].x * s, pts[0].y * s)
+            for (let i = 1; i < pts.length - 1; i++) {
+                const a = pts[i], b = pts[i + 1]
+                g.quadraticCurveTo(a.x * s, a.y * s, ((a.x + b.x) / 2) * s, ((a.y + b.y) / 2) * s)
+            }
+            const last = pts.at(-1)!
+            g.lineTo(last.x * s, last.y * s)
+        }
+        const layers: [number, string][] = [
+            [size * 2.2, `rgba(${cr},${cg},${cb},.08)`],
+            [size * 1.6, `rgba(${cr},${cg},${cb},.14)`],
+            [size * 1.15, `rgba(${cr},${cg},${cb},.24)`],
+            [size * .85, `rgba(${cr},${cg},${cb},.42)`],
+            [size * .6, `rgba(${cr},${cg},${cb},1)`],
+            [size * .3, `rgba(${wr},${wg},${wb},1)`]
+        ]
+        for (const [width, stroke] of layers) {
+            g.lineWidth = width
+            g.strokeStyle = stroke
+            g.stroke()
+        }
+    }
+
+    #stampSketch(g: CanvasRenderingContext2D, a: XY, b: XY, s: number): void {
+        const pts = this.sketchPoints!, size = this.options.size
+        const mainW = Math.max(.7, size / 12) * s
+        const webW = Math.max(.5, mainW * .5)
+        const reach = size * 3 * s, reach2 = reach * reach
+        const gap = Math.max(2, size * .25) * s
+        const length = Math.hypot(b.x - a.x, b.y - a.y) * s
+        g.strokeStyle = g.fillStyle = this.color
+        g.lineCap = g.lineJoin = "round"
+        if (!length) {
+            const p = pts[0]
+            g.globalAlpha = .85
+            g.beginPath(); g.arc(p.x, p.y, Math.max(.8 * s, mainW / 2), 0, Math.PI * 2); g.fill()
+            g.globalAlpha = 1
+            return
+        }
+        let at = this.rest
+        for (; at <= length; at += gap) {
+            const t = at / length
+            const px = (a.x + (b.x - a.x) * t) * s, py = (a.y + (b.y - a.y) * t) * s
+            const prev = pts.at(-1)!
+            g.globalAlpha = .85
+            g.lineWidth = mainW
+            g.beginPath(); g.moveTo(prev.x, prev.y); g.lineTo(px, py); g.stroke()
+            // Only look back at the last 400 points so long strokes stay fast.
+            let found = false
+            g.beginPath()
+            const start = Math.max(0, pts.length - 400)
+            for (let i = start; i < pts.length; i++) {
+                const q = pts[i], dx = px - q.x, dy = py - q.y, d2 = dx * dx + dy * dy
+                if (d2 > 0 && d2 < reach2) {
+                    found = true
+                    g.moveTo(q.x + dx * .1, q.y + dy * .1)
+                    g.lineTo(px - dx * .1, py - dy * .1)
+                }
+            }
+            if (found) {
+                g.globalAlpha = .14
+                g.lineWidth = webW
+                g.stroke()
+            }
+            pts.push({ x: px, y: py })
+        }
+        this.rest = at - length
+        g.globalAlpha = 1
+    }
+
+    #stampConfetti(g: CanvasRenderingContext2D, a: XY, b: XY, s: number, r: number): void {
+        const palette = this.confettiPalette!
+        const gap = Math.max(1, r * .45)
+        const length = Math.hypot(b.x - a.x, b.y - a.y) * s
+        const pieces = Math.max(2, Math.min(6, Math.ceil(r / 6)))
+        g.globalAlpha = 1
+        let at = length ? this.rest : 0
+        for (; at <= length; at += gap) {
+            const t = length ? at / length : 0
+            const x = (a.x + (b.x - a.x) * t) * s, y = (a.y + (b.y - a.y) * t) * s
+            const n = length ? pieces : Math.max(3, pieces)
+            for (let i = 0; i < n; i++) {
+                const piece = Math.max(1.5 * s, r * (.16 + Math.random() * .2))
+                const angle = Math.random() * Math.PI * 2
+                const far = Math.sqrt(Math.random()) * Math.max(0, r - piece * .5)
+                const kind = Math.floor(Math.random() * 3)
+                g.save()
+                g.translate(x + Math.cos(angle) * far, y + Math.sin(angle) * far)
+                g.rotate(Math.random() * Math.PI * 2)
+                g.fillStyle = palette[Math.floor(Math.random() * palette.length)]
+                if (kind === 0) g.fillRect(-piece * .7, -piece * .35, piece * 1.4, piece * .7)
+                else if (kind === 1) { g.beginPath(); g.arc(0, 0, piece * .45, 0, Math.PI * 2); g.fill() }
+                else {
+                    g.beginPath()
+                    g.moveTo(0, -piece * .6)
+                    g.lineTo(piece * .55, piece * .45)
+                    g.lineTo(-piece * .55, piece * .45)
+                    g.closePath()
+                    g.fill()
+                }
+                g.restore()
+            }
+        }
+        this.rest = at - length
+    }
+
     async #endStroke(points: XY[]): Promise<void> {
         const { brush, opacity } = this.options
         if (!STAMPED.has(brush)) {
@@ -447,6 +786,11 @@ export class Tools {
         }
         const sheet = this.sheet!
         this.sheet = null
+        this.airSpot = undefined
+        this.bristles = undefined
+        this.dryNormal = undefined
+        this.sketchPoints = undefined
+        this.confettiPalette = undefined
         await this.#addPixels(sheet, 1 / this.sheetScale, { kind: "stroke", name: brush, opacity: opacity * (brush === "watercolor" ? .55 : 1) })
     }
 
@@ -553,7 +897,7 @@ export class Tools {
     cancel(): void {
         if (this.crop) return this.cancelCrop()
         if (RETOUCH_TOOLS.has(this.name)) return this.finishRetouch()
-        if (this.points) { this.points = null; this.#clear(); return }
+        if (this.points) { this.#clearStroke(); this.#clear(); return }
         if (this.name !== "select") this.use("select")
         else { this.canvas.discardActiveObject(); this.canvas.requestRenderAll() }
     }
