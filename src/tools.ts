@@ -578,6 +578,7 @@ export class Tools {
         const image = await this.editor.imageFromCanvas(cut, {
             left: box.left + bounds.x / scale, top: box.top + bounds.y / scale,
             scaleX: 1 / scale, scaleY: 1 / scale, strokeWidth: 0, opacity,
+            globalCompositeOperation: target.globalCompositeOperation,
             kind: target.kind === "stroke" || target.kind === "fill" ? target.kind : "image"
         })
         this.editor.replace(target, image, { select: false })

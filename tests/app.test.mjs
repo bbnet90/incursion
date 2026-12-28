@@ -1290,3 +1290,252 @@ test("undo and redo open the page where something changes", async () => {
     assert.deepEqual(await where(), [0, 2])
     clean()
 })
+
+test("photo frame: clips outside, keeps centre, and survives undo, reload, flip, rotation and crop", async () => {
+    const src = await png(400, 200, "g.fillStyle='#ff0000';g.fillRect(0,0,400,200)")
+    await run(async src => {
+        const o = await studio.editor.image(src, { left: 300, top: 400 })
+        studio.editor.add(o)
+    }, src)
+    await page.locator("#bar").getByRole("button", { name: "Shape" }).click()
+    await page.locator(".pop").getByRole("button", { name: "Oval" }).click()
+    await settle()
+    const check = () => run(() => {
+        const o = studio.editor.objects[0], c = o.getCenterPoint()
+        return { frame: o.frame, w: o.width, h: o.height, cx: c.x, cy: c.y, hasClip: Boolean(o.clipPath) }
+    })
+    let info = await check()
+    assert.deepEqual([info.frame, info.w, info.h, info.hasClip], ["oval", 200, 200, true])
+    near([info.cx, info.cy], [500, 500])
+    assert.deepEqual(await pixel(500, 500), [255, 0, 0, 255])
+    assert.deepEqual(await pixel(405, 405), [255, 255, 255, 255])
+    await page.keyboard.press("Control+z")
+    await settle()
+    assert.equal((await check()).frame, undefined)
+    assert.deepEqual(await pixel(405, 405), [255, 0, 0, 255])
+    await page.keyboard.press("Control+y")
+    await settle()
+    assert.equal((await check()).frame, "oval")
+    assert.deepEqual(await pixel(405, 405), [255, 255, 255, 255])
+    await page.waitForTimeout(1100)
+    await page.reload()
+    await page.waitForSelector("html[data-ready]")
+    assert.equal((await check()).frame, "oval")
+    assert.deepEqual(await pixel(500, 500), [255, 0, 0, 255])
+    assert.deepEqual(await pixel(405, 405), [255, 255, 255, 255])
+    await run(() => studio.tools.startCrop(studio.editor.objects[0]))
+    await drag([[600, 500], [560, 500]])
+    await page.keyboard.press("Enter")
+    await settle()
+    info = await check()
+    assert.equal(info.frame, "oval")
+    assert.equal(info.hasClip, true)
+    assert.deepEqual(await pixel(405, 405), [255, 255, 255, 255])
+    await run(() => { studio.editor.select([studio.editor.objects[0]]); studio.editor.rotateBy(90); studio.editor.flip("x") })
+    info = await check()
+    assert.deepEqual([info.frame, info.hasClip], ["oval", true])
+    const bad = await run(async () => {
+        const p = await studio.editor.project()
+        p.objects[0].frame = "line"
+        await studio.editor.open(p)
+        const o = studio.editor.objects[0]
+        return [o.frame, Boolean(o.clipPath)]
+    })
+    assert.deepEqual(bad, [undefined, false])
+    clean()
+})
+
+test("photo inside a closed shape keeps order, uid, position, size, angle, flip and opacity", async () => {
+    const src = await png(600, 200, "g.fillStyle='#0000ff';g.fillRect(0,0,600,200);g.fillStyle='#00aa00';g.fillRect(150,0,300,200)")
+    const path = join(dir, "inside.png")
+    await writeFile(path, Buffer.from(src.split(",")[1], "base64"))
+    // Free polygon must not show "Photo inside"
+    await use("polygon", { color1: "#ff0000", fill: true })
+    for (const p of [[100, 100], [200, 100], [150, 200]]) { await click(...p); await page.waitForTimeout(350) }
+    await click(102, 101)
+    assert.equal(await page.locator("#bar").getByRole("button", { name: "Photo inside" }).count(), 0)
+    await run(() => { studio.editor.canvas.remove(...studio.editor.objects) })
+    const before = await run(() => {
+        const { editor, tools } = studio
+        const back = tools.shapeObject("rect", 100, 100, { left: 20, top: 20, fill: "#111111" })
+        const mid = tools.shapeObject("oval", 300, 200, { left: 200, top: 250, angle: 15, flipX: true, opacity: 0.6, fill: "#ff0000", strokeWidth: 0 })
+        const front = tools.shapeObject("rect", 100, 100, { left: 800, top: 800, fill: "#222222" })
+        editor.add(back, { select: false })
+        editor.add(mid, { select: true })
+        editor.add(front, { select: false })
+        const c = mid.getCenterPoint()
+        return { uid: mid.uid, cx: c.x, cy: c.y, sw: mid.width * mid.scaleX, sh: mid.height * mid.scaleY }
+    })
+    const [chooser] = await Promise.all([
+        page.waitForEvent("filechooser"),
+        page.locator("#bar").getByRole("button", { name: "Photo inside" }).click()
+    ])
+    await chooser.setFiles(path)
+    await page.waitForFunction(() => studio.editor.objects[1]?.kind === "image")
+    const after = await run(() => {
+        const o = studio.editor.objects[1], c = o.getCenterPoint()
+        return {
+            uid: o.uid, kind: o.kind, frame: o.frame, cx: c.x, cy: c.y,
+            sw: o.width * o.scaleX, sh: o.height * o.scaleY,
+            angle: o.angle, flipX: o.flipX, opacity: o.opacity, ratio: o.width / o.height
+        }
+    })
+    assert.deepEqual([after.uid, after.kind, after.frame, after.angle, after.flipX, after.opacity], [before.uid, "image", "oval", 15, true, 0.6])
+    near([after.cx, after.cy, after.sw, after.sh], [before.cx, before.cy, before.sw, before.sh])
+    assert.ok(Math.abs(after.ratio - 1.5) < 0.05, String(after.ratio))
+    // Dropping a photo directly onto a closed shape replaces it too
+    await run(async src => {
+        const { editor, tools } = studio
+        const target = tools.shapeObject("rect", 240, 180, { left: 500, top: 500, fill: "#ff8800", strokeWidth: 0 })
+        editor.add(target)
+        const v = editor.canvas.viewportTransform, r = document.getElementById("holder").getBoundingClientRect()
+        const blob = await (await fetch(src)).blob()
+        const dt = new DataTransfer()
+        dt.items.add(new File([blob], "drop.png", { type: "image/png" }))
+        const ev = new DragEvent("drop", { bubbles: true, cancelable: true, clientX: r.left + 620 * v[0] + v[4], clientY: r.top + 590 * v[3] + v[5], dataTransfer: dt })
+        document.getElementById("holder").dispatchEvent(ev)
+    }, src)
+    await page.waitForFunction(() => studio.editor.objects[3]?.kind === "image")
+    assert.equal(await run(() => studio.editor.objects[3].frame), "rect")
+    clean()
+})
+
+test("photo looks change pixels, work with sliders, and survive reload", async () => {
+    const src = await png(200, 200, "g.fillStyle='#cc4422';g.fillRect(0,0,100,200);g.fillStyle='#2288cc';g.fillRect(100,0,100,200)")
+    await run(async src => { studio.editor.add(await studio.editor.image(src, { left: 100, top: 100 })) }, src)
+    const base = await pixel(150, 200)
+    await page.locator("#bar").getByRole("button", { name: "Adjust" }).click()
+    assert.equal(await page.locator(".pop .look").count(), 7)
+    for (const img of await page.locator(".pop .look img").all()) {
+        assert.match(await img.getAttribute("src"), /^data:image\//)
+    }
+    await page.locator(".pop .look", { hasText: "Noir" }).click()
+    await settle()
+    const noir = await pixel(150, 200)
+    assert.ok(noir[0] === noir[1] && noir[1] === noir[2], String(noir))
+    assert.notDeepEqual(noir, base)
+    await page.locator(".pop .look", { hasText: "Old photo" }).click()
+    await page.locator(".pop").getByRole("slider", { name: "Brightness" }).fill("20")
+    await settle()
+    const oldPx = await pixel(150, 200)
+    assert.ok(oldPx[0] > oldPx[1] && oldPx[1] > oldPx[2], String(oldPx))
+    const adj = await run(() => studio.editor.adjustments(studio.editor.objects[0]))
+    assert.equal(adj.look, "old")
+    assert.ok(Math.abs(adj.brightness - 0.2) < 0.01, String(adj.brightness))
+    await page.waitForTimeout(1100)
+    await page.reload()
+    await page.waitForSelector("html[data-ready]")
+    const afterReload = await run(() => studio.editor.adjustments(studio.editor.objects[0]))
+    assert.equal(afterReload.look, "old")
+    assert.ok(Math.abs(afterReload.brightness - 0.2) < 0.01)
+    assert.deepEqual(await pixel(150, 200), oldPx)
+    const fallback = await run(async () => {
+        const p = await studio.editor.project()
+        p.objects[0].look = "mystery"
+        await studio.editor.open(p)
+        const o = studio.editor.objects[0]
+        return { look: studio.editor.adjustments(o).look, hasMatrix: o.filters.some(f => f.type === "ColorMatrix") }
+    })
+    assert.deepEqual(fallback, { look: "none", hasMatrix: false })
+    clean()
+})
+
+test("text strikethrough and list toggle preserve per-letter styles", async () => {
+    await run(() => {
+        const o = studio.editor.text("One\n\nTwo\nThree", {
+            left: 100, top: 100, width: 600, fontSize: 40, textAlign: "left",
+            styles: { 0: { 1: { fontWeight: 700 } }, 2: { 0: { fill: "#ff0000" } }, 3: { 4: { fontStyle: "italic" } } }
+        })
+        studio.editor.add(o)
+    })
+    await page.locator("#bar").getByRole("button", { name: "Strikethrough" }).click()
+    assert.equal(await run(() => studio.editor.objects[0].linethrough), true)
+    await page.locator("#bar").getByRole("button", { name: "List" }).click()
+    const on = await run(() => ({ text: studio.editor.objects[0].text, styles: studio.editor.objects[0].styles }))
+    assert.equal(on.text, "• One\n\n• Two\n• Three")
+    assert.equal(on.styles[0][3].fontWeight, 700)
+    assert.equal(on.styles[1], undefined)
+    assert.equal(on.styles[2][2].fill, "#ff0000")
+    assert.equal(on.styles[3][6].fontStyle, "italic")
+    await page.locator("#bar").getByRole("button", { name: "List" }).click()
+    const off = await run(() => ({ text: studio.editor.objects[0].text, styles: studio.editor.objects[0].styles }))
+    assert.equal(off.text, "One\n\nTwo\nThree")
+    assert.equal(off.styles[0][1].fontWeight, 700)
+    assert.equal(off.styles[2][0].fill, "#ff0000")
+    assert.equal(off.styles[3][4].fontStyle, "italic")
+    clean()
+})
+
+test("blend mode multiply works on page, in PNG and SVG, and unknown mode falls back to normal", async () => {
+    await rect(100, 100, 400, 400, "#ff0000")
+    await rect(200, 200, 400, 400, "#80ff80")
+    await use("select")
+    await click(400, 400)
+    await page.locator("#bar").getByRole("button", { name: "Opacity" }).click()
+    await page.locator(".pop").getByLabel("Blend with what is below").selectOption("multiply")
+    await settle()
+    const close = (a, b) => assert.ok(a.every((v, i) => Math.abs(v - b[i]) <= 2), `${a} / ${b}`)
+    close(await pixel(300, 300), [128, 0, 0, 255])
+    assert.match(await run(() => studio.editor.toSVG()), /mix-blend-mode:\s*multiply/)
+    await page.locator("#top .main").click()
+    const [d] = await Promise.all([page.waitForEvent("download"), page.locator(".pop .main").click()])
+    const saved = "data:image/png;base64," + (await readFile(await d.path())).toString("base64")
+    const pngPx = await run(async src => {
+        const i = new Image(); i.src = src; await i.decode()
+        const c = document.createElement("canvas"); c.width = i.width; c.height = i.height
+        const g = c.getContext("2d"); g.drawImage(i, 0, 0)
+        return [...g.getImageData(300, 300, 1, 1).data]
+    }, saved)
+    close(pngPx, [128, 0, 0, 255])
+    const mode = await run(async () => {
+        const p = await studio.editor.project()
+        p.objects[1].globalCompositeOperation = "xor"
+        await studio.editor.open(p)
+        return studio.editor.objects[1].globalCompositeOperation
+    })
+    assert.equal(mode, "source-over")
+    clean()
+})
+
+test("my colours: add, use, remove, survive reload, and ignore broken storage", async () => {
+    await panel("Draw")
+    await run(() => { studio.tools.options.color1 = "#12ab34" })
+    await page.locator(".my-colours").getByRole("button", { name: "Add colour" }).click()
+    await run(() => { studio.tools.options.color1 = "#fe5678" })
+    await page.locator(".my-colours").getByRole("button", { name: "Add colour" }).click()
+    await run(() => { studio.tools.options.color1 = "#12ab34" })
+    await page.locator(".my-colours").getByRole("button", { name: "Add colour" }).click()
+    const labels = () => page.locator(".my-colours .swatch > button:first-child").evaluateAll(els => els.map(e => e.getAttribute("aria-label")))
+    assert.deepEqual(await labels(), ["#12ab34", "#fe5678"])
+    await page.reload()
+    await page.waitForSelector("html[data-ready]")
+    await panel("Page")
+    assert.deepEqual(await labels(), ["#12ab34", "#fe5678"])
+    await page.locator(".my-colours .swatch > button:first-child").nth(1).click()
+    assert.equal(await run(() => studio.editor.page.background), "#fe5678")
+    await page.locator(".my-colours .swatch").first().hover()
+    await page.locator(".my-colours .swatch .del").first().click()
+    assert.deepEqual(await labels(), ["#fe5678"])
+    await page.locator(".my-colours .swatch > button:first-child").first().click({ button: "right" })
+    await page.locator(".pop").getByRole("button", { name: "Delete" }).click()
+    assert.deepEqual(await labels(), [])
+    // Broken storage and invalid values do no harm
+    await run(() => localStorage.setItem("colours", "{bad json"))
+    await page.reload()
+    await page.waitForSelector("html[data-ready]")
+    await panel("Page")
+    assert.deepEqual(await labels(), [])
+    await run(() => {
+        const list = ["red", "#fff", "url(x)", "#AABBCC", "#aabbcc"]
+        for (let i = 0; i < 25; i++) list.push("#" + i.toString(16).padStart(6, "0"))
+        localStorage.setItem("colours", JSON.stringify(list))
+    })
+    await page.reload()
+    await page.waitForSelector("html[data-ready]")
+    await panel("Page")
+    const filtered = await labels()
+    assert.equal(filtered.length, 20)
+    assert.equal(filtered[0], "#aabbcc")
+    assert.equal(new Set(filtered).size, 20)
+    clean()
+})

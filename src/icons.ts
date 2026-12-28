@@ -43,6 +43,9 @@ import i_send_to_back from "lucide-static/icons/send-to-back.svg"
 import i_bold from "lucide-static/icons/bold.svg"
 import i_italic from "lucide-static/icons/italic.svg"
 import i_underline from "lucide-static/icons/underline.svg"
+import i_strikethrough from "lucide-static/icons/strikethrough.svg"
+import i_list from "lucide-static/icons/list.svg"
+import i_image_plus from "lucide-static/icons/image-plus.svg"
 import i_text_align_start from "lucide-static/icons/text-align-start.svg"
 import i_text_align_center from "lucide-static/icons/text-align-center.svg"
 import i_text_align_end from "lucide-static/icons/text-align-end.svg"
@@ -128,6 +131,9 @@ const ICONS: Record<string, string> = {
     "bold": i_bold,
     "italic": i_italic,
     "underline": i_underline,
+    "strikethrough": i_strikethrough,
+    "list": i_list,
+    "image-plus": i_image_plus,
     "text-align-start": i_text_align_start,
     "text-align-center": i_text_align_center,
     "text-align-end": i_text_align_end,

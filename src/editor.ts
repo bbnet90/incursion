@@ -2,11 +2,12 @@
 import {
     ActiveSelection, Canvas, FabricImage, FabricObject, Group, IText, Path, Point, StaticCanvas, Textbox, filters, util
 } from "fabric"
-import type { ImageProps, TMat2D } from "fabric"
+import type { ImageProps, TextStyle, TextStyleDeclaration, TMat2D, TMatColorMatrix } from "fabric"
 import type { Background, ObjectData, Page, Project, State, Step, XY } from "./types.ts"
 import type { Guide, Rect } from "./snap.ts"
 import { pageSVG, paintPage, safeBackground } from "./gradient.ts"
 import { Photo, dataURL, encode, setPhotoLookup } from "./pictures.ts"
+import { SHAPES, shapePath } from "./shapes.ts"
 import { alignRects, distributeRects, snapAngle, snapRect } from "./snap.ts"
 
 interface DragTransform {
@@ -30,8 +31,39 @@ Object.assign(FabricObject.ownDefaults, {
 })
 
 // Own fields that must survive saving, undo and copying.
-const EXTRA = ["uid", "name", "kind", "shapeId", "assetId", "userLocked", "radius"]
+const EXTRA = ["uid", "name", "kind", "shapeId", "assetId", "userLocked", "radius", "frame", "look"]
 FabricObject.customProperties = EXTRA
+
+export const FRAMES = SHAPES.filter(id => id !== "line" && id !== "curve")
+export const isFrame = (id: unknown): id is string => typeof id === "string" && FRAMES.includes(id)
+export const isClosedShape = (o: FabricObject | undefined): o is FabricObject => Boolean(o && o.kind === "shape" && isFrame(o.shapeId))
+
+export const BLENDS = ["source-over", "multiply", "darken", "screen", "lighten", "overlay", "soft-light", "difference"] as const
+export type BlendMode = typeof BLENDS[number]
+export const safeBlend = (v: unknown): BlendMode => typeof v === "string" && (BLENDS as readonly string[]).includes(v) ? v as BlendMode : "source-over"
+
+export type LookId = "none" | "warm" | "cool" | "vivid" | "faded" | "old" | "noir"
+export const LOOKS: Record<LookId, TMatColorMatrix | null> = {
+    none: null,
+    warm: [1.12, 0.04, -0.02, 0, 0.03, 0.02, 1.03, 0, 0, 0.01, -0.02, -0.04, 0.88, 0, -0.02, 0, 0, 0, 1, 0],
+    cool: [0.90, 0, 0.02, 0, -0.02, 0, 0.99, 0.04, 0, 0, 0.02, 0.05, 1.14, 0, 0.03, 0, 0, 0, 1, 0],
+    vivid: [1.44, -0.34, -0.03, 0, -0.03, -0.10, 1.20, -0.03, 0, -0.03, -0.10, -0.34, 1.50, 0, -0.03, 0, 0, 0, 1, 0],
+    faded: [0.65, 0.17, 0.02, 0, 0.09, 0.05, 0.77, 0.02, 0, 0.09, 0.05, 0.17, 0.62, 0, 0.09, 0, 0, 0, 1, 0],
+    old: [0.393, 0.769, 0.189, 0, 0.04, 0.349, 0.686, 0.168, 0, 0.02, 0.272, 0.534, 0.131, 0, 0, 0, 0, 0, 1, 0],
+    noir: [0.395, 0.775, 0.150, 0, -0.14, 0.395, 0.775, 0.150, 0, -0.14, 0.395, 0.775, 0.150, 0, -0.14, 0, 0, 0, 1, 0]
+}
+export const isLook = (id: unknown): id is LookId => typeof id === "string" && Object.hasOwn(LOOKS, id)
+
+// Put CSS mix-blend-mode on the object's outer <g> so blended objects match the canvas in SVG.
+const baseSVG = FabricObject.prototype._createBaseSVGMarkup
+FabricObject.prototype._createBaseSVGMarkup = function (this: FabricObject, objectMarkup: string[], options?: Parameters<typeof baseSVG>[1]): string {
+    const out = baseSVG.call(this, objectMarkup, options)
+    const mode = safeBlend(this.globalCompositeOperation)
+    if (mode === "source-over") return out
+    const css = `mix-blend-mode: ${mode};`
+    return out.replace(/^<g\b([^>]*)>/, (_, attrs: string) =>
+        /style="/.test(attrs) ? `<g${attrs.replace('style="', `style="${css} `)}>` : `<g${attrs} style="${css}">`)
+}
 
 // Fabric draws every object to a canvas of its own first. For a simple outline that is about ten times slower than
 // drawing it directly. Only where the two look different (see-through fill with an outline, shadow) is it still needed.
@@ -160,7 +192,7 @@ class OffscreenPage extends StaticCanvas {
 }
 
 export type { PageCanvas }
-export interface Adjustments { brightness: number; contrast: number; saturation: number; blur: number; grayscale: boolean }
+export interface Adjustments { brightness: number; contrast: number; saturation: number; blur: number; grayscale: boolean; look: LookId }
 
 export class Editor extends EventTarget {
     declare holder: HTMLElement
@@ -489,6 +521,13 @@ export class Editor extends EventTarget {
         return this.objects.filter(o => o.visible !== false && !o.userLocked && (!this.layerMode || o.uid === this.layerId))
     }
 
+    objectAt(p: XY): FabricObject | undefined {
+        const v = this.canvas.viewportTransform, vx = p.x * v[0] + v[4], vy = p.y * v[3] + v[5]
+        const point = new Point(p.x, p.y)
+        return this.editable().reverse().find(o => (o.setCoords(), o.containsPoint(point))
+            && !this.canvas.isTargetTransparent(o, vx, vy))
+    }
+
     select(objects: FabricObject[]): void {
         this.canvas.discardActiveObject()
         if (objects.length === 1) this.canvas.setActiveObject(objects[0])
@@ -521,6 +560,46 @@ export class Editor extends EventTarget {
         this.canvas.requestRenderAll()
         this.emit("selection")
         this.commitSoon()
+    }
+
+    toggleList(): void {
+        const o = this.active
+        if (!(o instanceof IText)) return
+        const bullet = "• ", lines = o.text.split("\n"), nonEmpty = lines.filter(l => l.trim().length > 0)
+        if (!nonEmpty.length) return
+        const remove = nonEmpty.every(l => l.startsWith(bullet))
+        const styles: TextStyle = {}
+        const nextText = lines.map((line, i) => {
+            const lineStyles = o.styles?.[i]
+            // Lines that are fine already stay as they are.
+            if (!line.trim().length || (!remove && line.startsWith(bullet))) {
+                if (lineStyles) styles[i] = { ...lineStyles }
+                return line
+            }
+            // Shift per-character styles along with the added or removed bullet so they stay on their letters.
+            if (lineStyles) {
+                const shifted: { [char: number | string]: TextStyleDeclaration } = {}
+                for (const [k, v] of Object.entries(lineStyles)) {
+                    const n = Number(k) + (remove ? -bullet.length : bullet.length)
+                    if (Number.isInteger(n) && n >= 0) shifted[n] = v
+                }
+                if (Object.keys(shifted).length) styles[i] = shifted
+            }
+            return remove ? line.slice(bullet.length) : bullet + line
+        }).join("\n")
+        o.set({ text: nextText, styles })
+        if (o.isEditing && o.hiddenTextarea) {
+            o.hiddenTextarea.value = nextText
+            const len = o.text.length
+            o.selectionStart = Math.min(o.selectionStart, len)
+            o.selectionEnd = Math.min(o.selectionEnd, len)
+        }
+        o.initDimensions()
+        o.dirty = true
+        o.setCoords()
+        this.canvas.requestRenderAll()
+        this.emit("selection")
+        this.commit()
     }
 
     remove(): void {
@@ -676,12 +755,16 @@ export class Editor extends EventTarget {
         if (!(o instanceof FabricImage)) return
         if (this.adjustTarget && this.adjustTarget !== o) this.flushAdjust()
         const now = { ...this.adjustments(o), ...values }
+        const look = isLook(now.look) ? now.look : "none"
+        o.look = look === "none" ? undefined : look
+        const matrix = LOOKS[look]
         o.filters = [
             now.brightness && new filters.Brightness({ brightness: now.brightness }),
             now.contrast && new filters.Contrast({ contrast: now.contrast }),
             now.saturation && new filters.Saturation({ saturation: now.saturation }),
             now.blur && new filters.Blur({ blur: now.blur }),
-            now.grayscale && new filters.Grayscale()
+            now.grayscale && new filters.Grayscale(),
+            matrix && new filters.ColorMatrix({ matrix })
         ].filter(Boolean) as filters.BaseFilter<string>[]
         if (o instanceof Photo && o.previewFilters()) {
             this.adjustTarget = o
@@ -710,10 +793,14 @@ export class Editor extends EventTarget {
     }
 
     adjustments(o: FabricImage): Adjustments {
-        const out: Adjustments = { brightness: 0, contrast: 0, saturation: 0, blur: 0, grayscale: false }
+        const out: Adjustments = { brightness: 0, contrast: 0, saturation: 0, blur: 0, grayscale: false, look: isLook(o.look) ? o.look : "none" }
         for (const f of o.filters ?? []) {
             const key = f.type.toLowerCase()
-            ;(out as unknown as Record<string, number | boolean>)[key] = key === "grayscale" ? true : (f as unknown as Record<string, number>)[key]
+            if (key === "brightness" || key === "contrast" || key === "saturation" || key === "blur") {
+                out[key] = (f as unknown as Record<string, number>)[key]
+            } else if (key === "grayscale") {
+                out.grayscale = true
+            }
         }
         return out
     }
@@ -729,10 +816,65 @@ export class Editor extends EventTarget {
         this.commitSoon()
     }
 
+    setFrame(id: string | null): void {
+        const o = this.active
+        if (!(o instanceof FabricImage) || (id && !isFrame(id))) return
+        this.flushAdjust()
+        if (id && id !== "rect" && id !== "roundrect") {
+            // Crop the visible part to a centred square so shapes keep balanced proportions.
+            const vw = o.width * o.scaleX, vh = o.height * o.scaleY
+            if (Math.abs(vw - vh) > 0.5) {
+                const centre = o.getCenterPoint(), side = Math.min(vw, vh)
+                const nw = side / o.scaleX, nh = side / o.scaleY
+                o.set({ cropX: o.cropX + (o.width - nw) / 2, cropY: o.cropY + (o.height - nh) / 2, width: nw, height: nh })
+                o.setPositionByOrigin(centre, "center", "center")
+            }
+        }
+        o.frame = id || undefined
+        this.applyRadius(o)
+        o.setCoords()
+        this.canvas.requestRenderAll()
+        this.commit()
+    }
+
+    async photoInShape(shape: FabricObject, src: string, name?: string): Promise<Photo> {
+        const frame = shape.shapeId
+        if (!isFrame(frame)) throw new Error("frame")
+        const element = await loadImage(src)
+        if (!this.objects.includes(shape)) throw new Error("gone") // another page was opened meanwhile
+        const natW = element.naturalWidth || 512, natH = element.naturalHeight || 512
+        if (!element.naturalWidth) { element.width = natW; element.height = natH }
+        const sw = shape.width * shape.scaleX, sh = shape.height * shape.scaleY
+        const scale = Math.max(sw / natW, sh / natH)
+        const cropW = sw / scale, cropH = sh / scale
+        const centre = shape.getCenterPoint()
+        const photo = new Photo(element, {
+            assetId: this.keepAsset(src), kind: "image",
+            width: cropW, height: cropH, cropX: (natW - cropW) / 2, cropY: (natH - cropH) / 2,
+            scaleX: scale, scaleY: scale, angle: shape.angle, flipX: shape.flipX, flipY: shape.flipY,
+            opacity: shape.opacity, globalCompositeOperation: shape.globalCompositeOperation, shadow: shape.shadow,
+            frame, strokeWidth: 0
+        } as Partial<ImageProps>)
+        photo.setPositionByOrigin(centre, "center", "center")
+        this.applyRadius(photo)
+        const oldName = shape.name
+        this.replace(shape, photo)
+        if (name && (!oldName || oldName === frame)) photo.name = name
+        photo.setCoords()
+        this.canvas.requestRenderAll()
+        this.commit()
+        return photo
+    }
+
     applyRadius(o: FabricImage): void {
-        const r = Math.min(o.width, o.height) * (o.radius || 0), w = o.width, h = o.height
-        o.clipPath = r ? new Path(`M ${r} 0 H ${w - r} A ${r} ${r} 0 0 1 ${w} ${r} V ${h - r} A ${r} ${r} 0 0 1 ${w - r} ${h} H ${r} A ${r} ${r} 0 0 1 0 ${h - r} V ${r} A ${r} ${r} 0 0 1 ${r} 0 Z`,
-            { originX: "center", originY: "center", left: 0, top: 0 }) : undefined
+        const w = o.width, h = o.height
+        if (isFrame(o.frame)) {
+            o.clipPath = new Path(shapePath(o.frame, w, h), { originX: "center", originY: "center", left: 0, top: 0, strokeWidth: 0 })
+        } else {
+            const r = Math.min(w, h) * (o.radius || 0)
+            o.clipPath = r ? new Path(`M ${r} 0 H ${w - r} A ${r} ${r} 0 0 1 ${w} ${r} V ${h - r} A ${r} ${r} 0 0 1 ${w - r} ${h} H ${r} A ${r} ${r} 0 0 1 0 ${h - r} V ${r} A ${r} ${r} 0 0 1 ${r} 0 Z`,
+                { originX: "center", originY: "center", left: 0, top: 0, strokeWidth: 0 }) : undefined
+        }
         o.dirty = true
     }
 
@@ -790,7 +932,12 @@ export class Editor extends EventTarget {
             return copy
         }
         const objects = await util.enlivenObjects<FabricObject>(list.map(fill))
-        objects.forEach(o => this.applyLock(o))
+        const frames = (o: FabricObject): void => {
+            // The outline in a file could be anything: make it again from the name of the shape.
+            if (o instanceof Group) o.getObjects().forEach(frames)
+            else if (o instanceof FabricImage && isFrame(o.frame)) this.applyRadius(o)
+        }
+        objects.forEach(o => { this.applyLock(o); frames(o) })
         return objects
     }
 
@@ -1069,6 +1216,14 @@ export class Editor extends EventTarget {
             if (!data || typeof data !== "object") return null
             if (data.type === "Image" && !this.assets.has(data.assetId!)) return null
             const { src, ...rest } = data
+            if (rest.globalCompositeOperation !== undefined) rest.globalCompositeOperation = safeBlend(rest.globalCompositeOperation)
+            if (rest.type === "Image") {
+                if (rest.frame !== undefined && !isFrame(rest.frame)) { delete rest.frame; delete rest.clipPath }
+                if (rest.look !== undefined && !isLook(rest.look)) {
+                    delete rest.look
+                    if (Array.isArray(rest.filters)) rest.filters = rest.filters.filter(f => (f as { type?: unknown })?.type !== "ColorMatrix")
+                }
+            }
             if (rest.objects) rest.objects = Array.isArray(rest.objects) ? rest.objects.map(safe).filter(Boolean) as ObjectData[] : []
             return rest
         }
