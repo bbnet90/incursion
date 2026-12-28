@@ -22,8 +22,9 @@ export interface Page { width: number; height: number; background: Background; g
 export interface XY { x: number; y: number }
 export interface Box extends XY { w: number; h: number }
 
+export interface Area { id: string; maskId: string; values: Record<string, unknown> }
 /** One object as it is written to a project file. */
-export interface ObjectData { type?: string; assetId?: string; maskId?: string; temperature?: number; sharpness?: number; src?: string; fontFamily?: string; objects?: ObjectData[]; [key: string]: unknown }
+export interface ObjectData { type?: string; assetId?: string; maskId?: string; areas?: Area[]; temperature?: number; sharpness?: number; src?: string; fontFamily?: string; objects?: ObjectData[]; [key: string]: unknown }
 export interface State { page: Page; objects: ObjectData[] }
 export interface Step { pages: State[]; index: number }
 export interface Project extends State { app: string; format: number; title: string; assets: Record<string, string>; fonts?: Record<string, string>; more?: State[] }
@@ -47,12 +48,13 @@ export interface Made { id: string; prompt: string; design: Design }
 /** A design in the My designs list. */
 export interface Card { id: string; title: string; width: number; height: number; time: number; picture: string; pages?: number; fonts?: string[] }
 
-export type ToolName = "select" | "lasso" | "erase" | "fill" | "gradient" | "pick" | "text" | "pan" | "zoom" | "draw" | "shape" | "polygon" | "clone" | "heal" | "mask"
+export type ToolName = "select" | "lasso" | "erase" | "fill" | "gradient" | "pick" | "text" | "pan" | "zoom" | "draw" | "shape" | "polygon" | "clone" | "heal" | "mask" | "area"
 export interface ToolOptions {
     brush: string; size: number; color1: string; color2: string; opacity: number
     shape: string; outline: boolean; fill: boolean; tolerance: number; eraseAll: boolean
     blend: Blend
     maskMode: "hide" | "show"; maskSoftness: number
+    areaMode: "add" | "remove"; areaSoftness: number
 }
 
 export type AnyObject = FabricObject
@@ -66,6 +68,8 @@ declare module "fabric" {
         shapeId?: string
         assetId?: string
         maskId?: string
+        /** Filters limited to a painted part of a photo */
+        areas?: Area[]
         userLocked?: boolean
         radius?: number
         frame?: string

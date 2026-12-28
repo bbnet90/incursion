@@ -2,6 +2,7 @@
 import { Canvas2dFilterBackend, FabricImage, WebGLFilterBackend, classRegistry, getFilterBackend, setFilterBackend, util } from "fabric"
 import { paintTint } from "./gradient.ts"
 import type { Abortable, ImageSource, SerializedImageProps, TOptions, filters } from "fabric"
+import type { Area } from "./types.ts"
 
 interface Pending {
     el: HTMLCanvasElement
@@ -25,8 +26,16 @@ let nextId = 1
 const waiting = new Map<number, Pending>()
 let lookup: PhotoLookup | null = null
 
+type AreaFilterBuilder = (values: Record<string, unknown>) => filters.BaseFilter<string>[]
+let areaFilters: AreaFilterBuilder | null = null
+
 export function setPhotoLookup(next: PhotoLookup): void {
     lookup = next
+}
+
+// Provided by editor.ts so this module stays free of import cycles.
+export function setAreaFilters(f: AreaFilterBuilder): void {
+    areaFilters = f
 }
 
 function toBlob(el: HTMLCanvasElement, type: string, quality?: number): Promise<Blob> {
@@ -115,7 +124,70 @@ export class Photo extends FabricImage {
     static override type = "Image"
     declare _forSvg?: boolean
     declare _maskEl?: ImageSource
+    declare _areaMasks?: Map<string, ImageSource>
+    declare _areaOut?: HTMLCanvasElement
     declare _preview?: { small: HTMLCanvasElement; out: HTMLCanvasElement; width: number; height: number }
+
+    setAreaMask(id: string, el?: ImageSource): void {
+        if (!el) this._areaMasks?.delete(id)
+        else {
+            if (!this._areaMasks) this._areaMasks = new Map()
+            this._areaMasks.set(id, el)
+        }
+        this.dirty = true
+    }
+
+    // Not a # method: Fabric applies the filters inside its constructor, when # methods do not exist yet.
+    _areaJobs(): { mask: ImageSource; list: filters.BaseFilter<string>[] }[] {
+        if (!areaFilters || !this.areas?.length || !this._areaMasks?.size) return []
+        const jobs: { mask: ImageSource; list: filters.BaseFilter<string>[] }[] = []
+        for (const area of this.areas) {
+            const mask = this._areaMasks.get(area.id)
+            if (!mask) continue
+            const list = areaFilters(area.values).filter(f => f && !f.isNeutralState())
+            if (list.length) jobs.push({ mask, list })
+        }
+        return jobs
+    }
+
+    _withAreas(base: ImageSource, w: number, h: number, key: string): HTMLCanvasElement | null {
+        const jobs = this._areaJobs()
+        if (!jobs.length || w <= 0 || h <= 0) return null
+        const result = document.createElement("canvas")
+        result.width = w
+        result.height = h
+        const rg = result.getContext("2d")!
+        rg.drawImage(base, 0, 0, w, h)
+        const out = document.createElement("canvas")
+        out.width = w
+        out.height = h
+        const og = out.getContext("2d")!
+        const backend = getFilterBackend()
+        const areaKey = `${key}_area`
+        for (const { mask, list } of jobs) {
+            if (out.width !== w) out.width = w
+            if (out.height !== h) out.height = h
+            og.setTransform(1, 0, 0, 1, 0, 0)
+            og.globalCompositeOperation = "source-over"
+            og.clearRect(0, 0, w, h)
+            // The picture under this key changes for every area, so drop any cached texture before and after.
+            this.removeTexture(areaKey)
+            try {
+                backend.applyFilters(list, result, w, h, out, areaKey)
+            } finally {
+                this.removeTexture(areaKey)
+            }
+            og.save()
+            og.globalCompositeOperation = "destination-in"
+            og.drawImage(mask, 0, 0, w, h)
+            og.restore()
+            rg.save()
+            rg.globalCompositeOperation = "source-atop"
+            rg.drawImage(out, 0, 0, w, h)
+            rg.restore()
+        }
+        return result
+    }
 
     setMask(el?: ImageSource): void {
         this._maskEl = el
@@ -206,8 +278,10 @@ export class Photo extends FabricImage {
         if (!this._preview) return
         this._preview = undefined
         this.removeTexture(`${this.cacheKey}_preview`)
+        this.removeTexture(`${this.cacheKey}_preview_area`)
         // Restore full-size element reference so applyFilters creates or reuses _filteredEl properly.
         this._element = this._filteredEl ?? this._originalElement
+        this._areaOut = undefined
         this._filterScalingX = 1
         this._filterScalingY = 1
         this._lastScaleX = 1
@@ -216,9 +290,37 @@ export class Photo extends FabricImage {
 
     // Fabric works on a sheet of 4096 x 4096 and silently cuts off what does not fit: make the sheet larger for this photo.
     override applyFilters(list?: Parameters<FabricImage["applyFilters"]>[0]): void {
+        // Restore Fabric's own element before it runs so it never writes into or reads from _areaOut.
+        if (!this._preview && this._areaOut && this._element === this._areaOut) {
+            this._element = this._filteredEl ?? this._originalElement
+        }
+        const applyAreas = (): void => {
+            if (this._preview) return
+            const base = this._element
+            if (!base) { this._areaOut = undefined; return }
+            const bw = ("naturalWidth" in base && base.naturalWidth) || base.width
+            const bh = ("naturalHeight" in base && base.naturalHeight) || base.height
+            const areaOut = this._withAreas(base, bw, bh, this.cacheKey)
+            if (areaOut) {
+                this._areaOut = areaOut
+                this._element = areaOut
+                this._filterScalingX = 1
+                this._filterScalingY = 1
+                this._lastScaleX = 1
+                this._lastScaleY = 1
+                this.dirty = true
+            } else {
+                if (this._areaOut) this.dirty = true
+                this._areaOut = undefined
+            }
+        }
         const backend = getFilterBackend(), orig = this._originalElement
         const w = orig ? ("naturalWidth" in orig && orig.naturalWidth) || orig.width : 0, h = orig ? ("naturalHeight" in orig && orig.naturalHeight) || orig.height : 0
-        if (!(backend instanceof WebGLFilterBackend) || !backend.gl || Math.max(w, h) <= backend.tileSize) return super.applyFilters(list)
+        if (!(backend instanceof WebGLFilterBackend) || !backend.gl || Math.max(w, h) <= backend.tileSize) {
+            super.applyFilters(list)
+            applyAreas()
+            return
+        }
         const { gl } = backend, sheet = backend.canvas, usual = backend.tileSize
         try {
             const possible = Math.max(w, h) <= gl.getParameter(gl.MAX_TEXTURE_SIZE)
@@ -226,6 +328,7 @@ export class Photo extends FabricImage {
             // Slower, but any size
             if (!possible || gl.isContextLost() || gl.drawingBufferWidth < w || gl.drawingBufferHeight < h) setFilterBackend(new Canvas2dFilterBackend())
             super.applyFilters(list)
+            applyAreas()
         } finally {
             setFilterBackend(backend)
             this.freeTextures() // hundreds of megabytes for one photo
@@ -235,7 +338,7 @@ export class Photo extends FabricImage {
 
     // The graphics card keeps a copy of every filtered photo until it is told not to. It is made again when needed.
     freeTextures(): void {
-        for (const end of ["", "_filtered", "_preview"]) this.removeTexture(this.cacheKey + end)
+        for (const end of ["", "_filtered", "_preview", "_area", "_preview_area"]) this.removeTexture(this.cacheKey + end)
     }
 
     // Runs active filters on a small copy (longest side <= 1000 px) while dragging sliders.
@@ -245,7 +348,8 @@ export class Photo extends FabricImage {
         if (!orig) return false
         const origW = "naturalWidth" in orig ? (orig.naturalWidth || orig.width) : orig.width
         const origH = "naturalHeight" in orig ? (orig.naturalHeight || orig.height) : orig.height
-        if (!active.length || Math.max(origW, origH) <= PREVIEW_MAX) {
+        const hasAreas = this._areaJobs().length > 0
+        if ((!active.length && !hasAreas) || Math.max(origW, origH) <= PREVIEW_MAX) {
             this.#clearPreview()
             return false
         }
@@ -269,8 +373,10 @@ export class Photo extends FabricImage {
         g.setTransform(1, 0, 0, 1, 0, 0)
         g.clearRect(0, 0, out.width, out.height)
         // Use a separate cache key so the small preview texture never collides with the full photo.
-        getFilterBackend().applyFilters(active, small, small.width, small.height, out, `${this.cacheKey}_preview`)
-        this._element = out
+        if (active.length) getFilterBackend().applyFilters(active, small, small.width, small.height, out, `${this.cacheKey}_preview`)
+        else g.drawImage(small, 0, 0)
+        const areaOut = hasAreas ? this._withAreas(out, out.width, out.height, `${this.cacheKey}_preview`) : null
+        this._element = areaOut ?? out
         this._filterScalingX = out.width / origW
         this._filterScalingY = out.height / origH
         this._lastScaleX = 1
@@ -287,9 +393,13 @@ export class Photo extends FabricImage {
 
     override dispose(): void {
         this._preview = undefined
-        // Do not dispose _maskEl here: undo steps and copies may share it.
+        // Do not dispose _maskEl or area masks here: undo steps and copies may share them.
         this._maskEl = undefined
+        this._areaMasks = undefined
+        this._areaOut = undefined
         this.removeTexture(`${this.cacheKey}_preview`)
+        this.removeTexture(`${this.cacheKey}_area`)
+        this.removeTexture(`${this.cacheKey}_preview_area`)
         super.dispose()
     }
 
@@ -303,29 +413,51 @@ export class Photo extends FabricImage {
         const fallbackSrc = src || (assetId ? lookup?.url(assetId) : undefined) || ""
         const rawMask: unknown = Object.getOwnPropertyDescriptor(object, "maskId")?.value
         const maskId = typeof rawMask === "string" ? rawMask : undefined
-        const maskKnown = maskId ? lookup?.canvas(maskId) : undefined
-        const maskSrc = maskId ? lookup?.url(maskId) : undefined
-        const maskPromise: Promise<ImageSource | undefined> = maskKnown
-            ? Promise.resolve(maskKnown)
-            : maskSrc
-                ? util.loadImage(maskSrc, { ...options, crossOrigin }).catch(() => undefined)
+        const loadMask = (id: string): Promise<ImageSource | undefined> => {
+            const cached = lookup?.canvas(id)
+            if (cached) return Promise.resolve(cached)
+            const url = lookup?.url(id)
+            return url ? util.loadImage(url, { ...options, crossOrigin }).catch(() => undefined) : Promise.resolve(undefined)
+        }
+        const maskPromise: Promise<ImageSource | undefined> = maskId ? loadMask(maskId) : Promise.resolve(undefined)
+        const rawAreas: unknown = Object.getOwnPropertyDescriptor(object, "areas")?.value
+        const areas = Array.isArray(rawAreas) ? rawAreas as Area[] : []
+        const areasPromise: Promise<{ area: Area; el?: ImageSource }[]> = Promise.all(
+            areas.map(area => (area && typeof area === "object" && typeof area.id === "string" && typeof area.maskId === "string"
+                ? loadMask(area.maskId)
                 : Promise.resolve(undefined)
+            ).then(el => ({ area, el })))
+        )
         return Promise.all([
             known ? Promise.resolve<ImageSource>(known) : util.loadImage(fallbackSrc, { ...options, crossOrigin }),
             f && util.enlivenObjects<filters.BaseFilter<string>>(f, options),
             rf ? util.enlivenObjects<filters.Resize>([rf], options) : [],
             util.enlivenObjectEnlivables(object, options),
             maskPromise,
-        ]).then(([el, filterList = [], [resizeFilter], hydratedProps = {}, maskEl]) => {
+            areasPromise,
+        ]).then(([el, filterList = [], [resizeFilter], hydratedProps = {}, maskEl, loadedAreas]) => {
             const photo = new this(el, {
                 ...object,
                 src,
-                filters: filterList,
+                // Wait to apply filters until area masks are attached.
+                filters: loadedAreas.length ? [] : filterList,
                 resizeFilter,
                 ...hydratedProps,
             })
             if (maskEl) photo.setMask(maskEl)
             else delete photo.maskId // an unknown mask: show the whole photo
+            if (loadedAreas.length) {
+                const kept: Area[] = []
+                for (const { area, el: areaMask } of loadedAreas) {
+                    if (!areaMask) continue
+                    photo.setAreaMask(area.id, areaMask)
+                    kept.push(area)
+                }
+                if (kept.length) photo.areas = kept
+                else delete photo.areas
+                photo.filters = filterList
+                photo.applyFilters()
+            }
             return photo
         })
     }

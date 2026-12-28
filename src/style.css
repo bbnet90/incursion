@@ -457,3 +457,7 @@ input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent);
 .pipette { position: fixed; z-index: 14; cursor: crosshair; touch-action: none; }
 .pipette-colour { position: fixed; width: 44px; height: 44px; margin: -58px 0 0 14px; border-radius: 50%; border: 3px solid #fff; box-shadow: 0 0 0 1px rgba(0, 0, 0, .4), var(--lift); pointer-events: none; }
 @media (max-width: 720px) { .picker.aside { visibility: hidden; } }
+
+.cutting { display: flex; align-items: center; gap: 10px; margin: 12px 0; font-size: 13px; }
+.spinner { width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--ink); animation: turn 1s linear infinite; flex: none; }
+@keyframes turn { to { transform: rotate(1turn); } }

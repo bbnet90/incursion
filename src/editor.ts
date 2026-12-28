@@ -3,12 +3,12 @@ import {
     ActiveSelection, Canvas, FabricImage, FabricObject, Group, IText, Path, Point, StaticCanvas, Textbox, classRegistry, filters, util
 } from "fabric"
 import type { ImageProps, TSVGReviver, TextStyle, TextStyleDeclaration, TMat2D, TMatColorMatrix } from "fabric"
-import type { Blend, Background, ObjectData, Page, PageGuides, Project, State, Step, XY } from "./types.ts"
+import type { Area, Blend, Background, ObjectData, Page, PageGuides, Project, State, Step, XY } from "./types.ts"
 import type { Guide, Rect } from "./snap.ts"
 import type { Slide, SlideText } from "./pptx.ts"
 import { exportOwnFonts, importOwnFonts, primaryFont } from "./fonts.ts"
 import { bent, colourAt, gradientOf, pageSVG, paintPage, safeBackground, safeTint, shapeGradient, strokeGradient } from "./gradient.ts"
-import { Photo, dataURL, encode, setPhotoLookup } from "./pictures.ts"
+import { Photo, dataURL, encode, setAreaFilters, setPhotoLookup } from "./pictures.ts"
 import { DEFAULT_CURVE, isDefaultCurve, safeCurve, safeNum, sharpenMatrix, temperatureMatrix, Tone } from "./tone.ts"
 import type { Curve } from "./tone.ts"
 import { trimBounds } from "./raster.ts"
@@ -37,7 +37,7 @@ Object.assign(FabricObject.ownDefaults, {
 })
 
 // Own fields that must survive saving, undo and copying.
-const EXTRA = ["uid", "name", "kind", "shapeId", "assetId", "maskId", "userLocked", "radius", "frame", "look", "curve", "boxWidth", "temperature", "sharpness", "tint", "spec", "cuts"]
+const EXTRA = ["uid", "name", "kind", "shapeId", "assetId", "maskId", "areas", "userLocked", "radius", "frame", "look", "curve", "boxWidth", "temperature", "sharpness", "tint", "spec", "cuts"]
 FabricObject.customProperties = EXTRA
 
 const MAX_GUIDES = 50
@@ -62,6 +62,71 @@ function safeGuides(raw: unknown, width: number, height: number): PageGuides | u
     const x = clean(rec.x, width), y = clean(rec.y, height)
     return x.length || y.length ? { x, y } : undefined
 }
+
+const AREA_MAX = 1536
+export const AREA_LIMIT = 12
+const AREA_NUM_KEYS = ["brightness", "contrast", "saturation", "temperature", "hue", "shadows", "highlights", "blacks", "whites", "midtones", "blur", "sharpness"] as const
+
+export function neutral(): Adjustments {
+    return {
+        brightness: 0, contrast: 0, saturation: 0, blur: 0, grayscale: false,
+        look: "none", temperature: 0, hue: 0,
+        shadows: 0, highlights: 0, blacks: 0, whites: 0, midtones: 0,
+        sharpness: 0, curve: [...DEFAULT_CURVE],
+    }
+}
+
+export function photoFilters(now: Adjustments): filters.BaseFilter<string>[] {
+    const look = isLook(now.look) ? now.look : "none"
+    const temperature = safeNum(now.temperature, -1, 1, 0)
+    const hue = safeNum(now.hue, -1, 1, 0)
+    const sharpness = safeNum(now.sharpness, 0, 1, 0)
+    const curve = safeCurve(now.curve)
+    const tone = new Tone({
+        blacks: safeNum(now.blacks, -1, 1, 0),
+        whites: safeNum(now.whites, -1, 1, 0),
+        midtones: safeNum(now.midtones, -1, 1, 0),
+        shadows: safeNum(now.shadows, -1, 1, 0),
+        highlights: safeNum(now.highlights, -1, 1, 0),
+        curve,
+    })
+    const matrix = LOOKS[look]
+    return [
+        now.brightness && new filters.Brightness({ brightness: now.brightness }),
+        now.contrast && new filters.Contrast({ contrast: now.contrast }),
+        now.saturation && new filters.Saturation({ saturation: now.saturation }),
+        temperature && new filters.ColorMatrix({ matrix: temperatureMatrix(temperature) }),
+        hue && new filters.HueRotation({ rotation: hue }),
+        !tone.isNeutralState() && tone,
+        now.blur && new filters.Blur({ blur: now.blur }),
+        sharpness && new filters.Convolute({ opaque: false, matrix: sharpenMatrix(sharpness) }),
+        now.grayscale && new filters.Grayscale(),
+        matrix && new filters.ColorMatrix({ matrix })
+    ].filter(Boolean) as filters.BaseFilter<string>[]
+}
+
+function areaAdjustments(raw: Record<string, unknown>): Adjustments {
+    const base = neutral()
+    return {
+        brightness: safeNum(raw.brightness, -1, 1, base.brightness),
+        contrast: safeNum(raw.contrast, -1, 1, base.contrast),
+        saturation: safeNum(raw.saturation, -1, 1, base.saturation),
+        blur: safeNum(raw.blur, 0, 1, base.blur),
+        grayscale: raw.grayscale === true,
+        look: isLook(raw.look) ? raw.look : base.look,
+        temperature: safeNum(raw.temperature, -1, 1, base.temperature),
+        hue: safeNum(raw.hue, -1, 1, base.hue),
+        shadows: safeNum(raw.shadows, -1, 1, base.shadows),
+        highlights: safeNum(raw.highlights, -1, 1, base.highlights),
+        blacks: safeNum(raw.blacks, -1, 1, base.blacks),
+        whites: safeNum(raw.whites, -1, 1, base.whites),
+        midtones: safeNum(raw.midtones, -1, 1, base.midtones),
+        sharpness: safeNum(raw.sharpness, 0, 1, base.sharpness),
+        curve: safeCurve(raw.curve),
+    }
+}
+
+setAreaFilters(values => photoFilters(areaAdjustments(values)))
 
 function collectFontFamilies(pages: State[]): Set<string> {
     const families = new Set<string>()
@@ -797,6 +862,7 @@ export class Editor extends EventTarget {
             kind: target.kind || "image",
             assetId: id,
             maskId: target.maskId,
+            areas: target.areas,
             width: target.width,
             height: target.height,
             cropX: target.cropX,
@@ -827,12 +893,31 @@ export class Editor extends EventTarget {
             imageSmoothing: target.imageSmoothing,
         } as Partial<ImageProps>)
         if (target._maskEl) next.setMask(target._maskEl)
+        if (target._areaMasks) {
+            for (const [areaId, maskEl] of target._areaMasks) next.setAreaMask(areaId, maskEl)
+        }
+        if (target.areas?.length) next.applyFilters()
         if (isFrame(next.frame) || next.radius) this.applyRadius(next)
         this.canvas.remove(target)
         this.canvas.insertAt(index, next)
         this.applyLock(next)
         this.canvas.requestRenderAll()
         this.commit()
+    }
+
+    // A cut-out is a mask: nothing of the photo is lost, and the mask brush can bring parts back.
+    cutBackground(target: Photo, el: HTMLCanvasElement): void {
+        if (target._maskEl) {
+            const g = el.getContext("2d")!
+            g.globalCompositeOperation = "destination-in"
+            g.drawImage(target._maskEl, 0, 0, el.width, el.height)
+            g.globalCompositeOperation = "source-over"
+        }
+        target.maskId = this.keepCanvas(el)
+        target.setMask(el)
+        this.canvas.requestRenderAll()
+        this.commit()
+        this.emit("selection")
     }
 
     removeMask(target: FabricObject | undefined = this.active): void {
@@ -854,6 +939,11 @@ export class Editor extends EventTarget {
             if (o instanceof Group) o.getObjects().forEach(visit)
             if (!(o instanceof Photo)) return
             if (o.maskId === id && o._maskEl === el) o.setMask(image)
+            if (o.areas && o._areaMasks) {
+                for (const area of o.areas) {
+                    if (area.maskId === id && o._areaMasks.get(area.id) === el) o.setAreaMask(area.id, image)
+                }
+            }
             if (o.assetId !== id || o.getElement() !== el && !o.filters?.length) return
             if (o === this.adjustTarget) this.flushAdjust()
             o.setElement(image, { width: o.width, height: o.height })
@@ -1250,33 +1340,14 @@ export class Editor extends EventTarget {
         const now = { ...this.adjustments(o), ...values }
         const look = isLook(now.look) ? now.look : "none"
         const temperature = safeNum(now.temperature, -1, 1, 0)
-        const hue = safeNum(now.hue, -1, 1, 0)
         const sharpness = safeNum(now.sharpness, 0, 1, 0)
-        const curve = safeCurve(now.curve)
         o.look = look === "none" ? undefined : look
         o.temperature = temperature || undefined
         o.sharpness = sharpness || undefined
-        const tone = new Tone({
-            blacks: safeNum(now.blacks, -1, 1, 0),
-            whites: safeNum(now.whites, -1, 1, 0),
-            midtones: safeNum(now.midtones, -1, 1, 0),
-            shadows: safeNum(now.shadows, -1, 1, 0),
-            highlights: safeNum(now.highlights, -1, 1, 0),
-            curve,
-        })
-        const matrix = LOOKS[look]
-        o.filters = [
-            now.brightness && new filters.Brightness({ brightness: now.brightness }),
-            now.contrast && new filters.Contrast({ contrast: now.contrast }),
-            now.saturation && new filters.Saturation({ saturation: now.saturation }),
-            temperature && new filters.ColorMatrix({ matrix: temperatureMatrix(temperature) }),
-            hue && new filters.HueRotation({ rotation: hue }),
-            !tone.isNeutralState() && tone,
-            now.blur && new filters.Blur({ blur: now.blur }),
-            sharpness && new filters.Convolute({ opaque: false, matrix: sharpenMatrix(sharpness) }),
-            now.grayscale && new filters.Grayscale(),
-            matrix && new filters.ColorMatrix({ matrix })
-        ].filter(Boolean) as filters.BaseFilter<string>[]
+        o.filters = photoFilters(now)
+
+
+
         if (o instanceof Photo && o.previewFilters()) {
             this.adjustTarget = o
             clearTimeout(this.adjustTimer!)
@@ -1301,6 +1372,66 @@ export class Editor extends EventTarget {
         if (!target) return
         target.finishPreview()
         this.canvas.requestRenderAll()
+    }
+
+    areaValues(o: Photo, id: string): Adjustments {
+        const area = o.areas?.find(a => a.id === id)
+        return area ? areaAdjustments(area.values) : neutral()
+    }
+
+    isAreaNeutral(o: Photo, id: string): boolean {
+        return !photoFilters(this.areaValues(o, id)).length
+    }
+
+    addArea(o: Photo): string {
+        const orig = o._originalElement
+        const origW = orig ? (("naturalWidth" in orig && orig.naturalWidth) || orig.width) : o.width
+        const origH = orig ? (("naturalHeight" in orig && orig.naturalHeight) || orig.height) : o.height
+        const w = Math.max(1, origW || 1), h = Math.max(1, origH || 1)
+        const ratio = Math.min(1, AREA_MAX / Math.max(w, h))
+        const el = document.createElement("canvas")
+        el.width = Math.max(1, Math.round(w * ratio))
+        el.height = Math.max(1, Math.round(h * ratio))
+        const maskId = this.keepCanvas(el)
+        const id = newId()
+        o.areas = [...(o.areas ?? []), { id, maskId, values: {} }]
+        o.setAreaMask(id, el)
+        return id
+    }
+
+    removeArea(o: Photo, id: string): void {
+        if (!o.areas?.some(a => a.id === id)) return
+        if (this.adjustTarget === o) this.flushAdjust()
+        const next = o.areas.filter(a => a.id !== id)
+        o.areas = next.length ? next : undefined
+        o.setAreaMask(id, undefined)
+        o.applyFilters()
+        this.canvas.requestRenderAll()
+        this.commit()
+        this.emit("selection")
+    }
+
+    adjustArea(o: Photo, id: string, values: Partial<Adjustments>): void {
+        if (!o.areas?.length) return
+        const index = o.areas.findIndex(a => a.id === id)
+        if (index < 0) return
+        if (this.adjustTarget && this.adjustTarget !== o) this.flushAdjust()
+        const next = { ...this.areaValues(o, id), ...values }
+        const areas = o.areas.slice()
+        areas[index] = { ...o.areas[index], values: { ...next, curve: safeCurve(next.curve) } }
+        o.areas = areas
+        if (o.previewFilters()) {
+            this.adjustTarget = o
+            clearTimeout(this.adjustTimer!)
+            this.adjustTimer = setTimeout(() => this.flushAdjust(), 250)
+        } else {
+            clearTimeout(this.adjustTimer!)
+            this.adjustTimer = null
+            this.adjustTarget = null
+            o.applyFilters()
+        }
+        this.canvas.requestRenderAll()
+        this.commitSoon()
     }
 
     adjustments(o: FabricImage): Adjustments {
@@ -1516,11 +1647,13 @@ export class Editor extends EventTarget {
         const visitObject = (o: FabricObject): void => {
             if (o.assetId) onPage.add(o.assetId)
             if (o.maskId) onPage.add(o.maskId)
+            o.areas?.forEach(a => onPage.add(a.maskId))
             if (o instanceof Group) o.getObjects().forEach(visitObject)
         }
         const visitData = (data: ObjectData): void => {
             if (data.assetId) onPage.add(data.assetId)
             if (data.maskId) onPage.add(data.maskId)
+            data.areas?.forEach(a => onPage.add(a.maskId))
             data.objects?.forEach(visitData)
         }
         this.objects.forEach(visitObject)
@@ -1546,6 +1679,7 @@ export class Editor extends EventTarget {
         const visit = (data: ObjectData): void => {
             if (data.assetId) used.add(data.assetId)
             if (data.maskId) used.add(data.maskId)
+            data.areas?.forEach(a => used.add(a.maskId))
             data.objects?.forEach(visit)
         }
         this.history.forEach(step => step.pages.forEach(state => state.objects.forEach(visit)))
@@ -1748,6 +1882,7 @@ export class Editor extends EventTarget {
         const visit = (data: ObjectData): void => {
             if (data.assetId) used.add(data.assetId)
             if (data.maskId) used.add(data.maskId)
+            data.areas?.forEach(a => used.add(a.maskId))
             data.objects?.forEach(visit)
         }
         pages.forEach(p => p.objects.forEach(visit))
@@ -1797,6 +1932,7 @@ export class Editor extends EventTarget {
             if (rest.globalCompositeOperation !== undefined) rest.globalCompositeOperation = safeBlend(rest.globalCompositeOperation)
             const cuts = safeCuts(rest.cuts)
             if (cuts) rest.cuts = cuts; else delete rest.cuts
+            if (rest.type !== "Image") delete rest.areas
             if (rest.type === "BrushStroke") {
                 const spec = safeStroke(rest.spec), tint = safeTint(rest.tint)
                 if (!spec) return null
@@ -1805,6 +1941,30 @@ export class Editor extends EventTarget {
             }
             if (rest.type === "Image") {
                 if (rest.maskId !== undefined && (typeof rest.maskId !== "string" || !incoming.has(rest.maskId))) delete rest.maskId
+                if (Array.isArray(rest.areas)) {
+                    const nextAreas: Area[] = []
+                    for (const raw of rest.areas) {
+                        if (nextAreas.length >= AREA_LIMIT) break
+                        if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue
+                        const item = raw as unknown as Record<string, unknown>
+                        if (typeof item.id !== "string" || !item.id || item.id.length > 40) continue
+                        if (typeof item.maskId !== "string" || !incoming.has(item.maskId)) continue
+                        const values: Record<string, unknown> = {}
+                        if (item.values && typeof item.values === "object" && !Array.isArray(item.values)) {
+                            const rv = item.values as Record<string, unknown>
+                            for (const key of AREA_NUM_KEYS) {
+                                const v = rv[key]
+                                if (typeof v === "number" && Number.isFinite(v)) values[key] = v
+                            }
+                            if (typeof rv.grayscale === "boolean") values.grayscale = rv.grayscale
+                            if (typeof rv.look === "string") values.look = rv.look
+                            if (Array.isArray(rv.curve)) values.curve = safeCurve(rv.curve)
+                        }
+                        nextAreas.push({ id: item.id, maskId: item.maskId, values })
+                    }
+                    if (nextAreas.length) rest.areas = nextAreas
+                    else delete rest.areas
+                } else delete rest.areas
                 if (rest.frame !== undefined && !isFrame(rest.frame)) { delete rest.frame; delete rest.clipPath }
                 const validLook = isLook(rest.look) ? rest.look : "none"
                 if (validLook === "none") delete rest.look

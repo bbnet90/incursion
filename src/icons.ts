@@ -9,6 +9,8 @@ import i_layout_template from "lucide-static/icons/layout-template.svg"
 import i_type from "lucide-static/icons/type.svg"
 import i_image from "lucide-static/icons/image.svg"
 import i_shapes from "lucide-static/icons/shapes.svg"
+import i_contrast from "lucide-static/icons/contrast.svg"
+import i_image_minus from "lucide-static/icons/image-minus.svg"
 import i_brush from "lucide-static/icons/brush.svg"
 import i_layers from "lucide-static/icons/layers.svg"
 import i_file from "lucide-static/icons/file.svg"
@@ -114,6 +116,8 @@ const ICONS: Record<string, string> = {
     "type": i_type,
     "image": i_image,
     "shapes": i_shapes,
+    "contrast": i_contrast,
+    "image-minus": i_image_minus,
     "brush": i_brush,
     "layers": i_layers,
     "file": i_file,

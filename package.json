@@ -1,6 +1,6 @@
 {
   "name": "tasarim-atolyesi",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
   "type": "module",
   "description": "Offline drag and drop design and drawing app in one HTML file",
@@ -29,6 +29,7 @@
     "esbuild": "^0.28.2",
     "fabric": "^7.4.0",
     "lucide-static": "^1.96.0",
+    "onnxruntime-web": "^1.31.1",
     "playwright": "^1.66.1",
     "typescript": "^7.1.2"
   }

@@ -8,7 +8,7 @@ A simple design and drawing app for Linux: posters, posts, stories, slides, logo
 
 - **Design:** 30 ready designs, several pages, 22 shapes, 11 fonts and your own, curved text, gradients with many colours, any angle and turns, blend modes, saved colours, layers, groups, rulers and alignment lines
 - **Draw:** 14 brushes, eraser, paint bucket, gradient tool, colour picker, free select, polygon; everything except texts and photos stays sharp at every zoom
-- **Photos:** crop, cut out by hand, put inside a shape, clone stamp, spot healing, layer mask, brightness, contrast, tone curve, blur, ready looks. See-through PNGs stay see-through
+- **Photos:** remove the background on your own device, change only a painted area (brighter here, greener there, sharper elsewhere), crop, cut out by hand, put inside a shape, clone stamp, spot healing, layer mask, brightness, contrast, tone curve, blur, ready looks. See-through PNGs stay see-through
 - **Save:** PNG, JPG, WebP, SVG, PDF and PowerPoint (texts stay editable), all pages at once, plus a project file you can edit again later
 - **My designs:** every design is kept by itself and comes back after a restart
 - **AI (optional):** describe a small design and get it as editable text and shapes
@@ -30,7 +30,7 @@ tar xf Incursion-linux.tar.gz
 ./incursion/linux/install.sh
 ```
 
-Then open **Incursion** from the app menu, or type `incursion` in a terminal. The window needs `python3-gobject`, `webkitgtk6.0` and `libadwaita`; the installer says so if one is missing.
+Then open **Incursion** from the app menu, or type `incursion` in a terminal. The window needs `python3-gobject`, `webkitgtk6.0` and `libadwaita`; the installer shows the command for a missing one and asks before it runs it.
 
 **Android:** open the APK on your phone and allow installing from that source when Android asks. The app is not in the Play Store, so Android may show a warning.
 
@@ -69,6 +69,16 @@ It needs your own [OpenRouter](https://openrouter.ai/keys) key, and the app asks
 - Only your sentence is sent to OpenRouter and the model's company, never your page or photos. Free models may keep what you write.
 - The key is stored on that device, without encryption, and never in projects or pictures. If you open the HTML file in a browser, other local HTML files may be able to read it: use a key with a low spending limit.
 - Check the result: the AI can invent details, such as a discount.
+
+## Removing a background
+
+**Photos → Remove background** takes about 10 seconds on a laptop, and longer on a phone. The photo never leaves the device. The result is a mask, so nothing is lost: **Mask → Show again** paints parts back. It works best with one clear subject; a white shirt on a bright wall may need the brush.
+
+The model is IS-Net (Apache-2.0) and is most of the download. When you build the app yourself, see [models/README.md](models/README.md).
+
+## Command Center
+
+`command-center.toml` tells [Command Center](https://github.com/bbnet90/command-center) how to show and open the app: `command-center add incursion`.
 
 ## Good to know
 

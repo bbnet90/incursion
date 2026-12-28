@@ -17,7 +17,7 @@ import { polygonPath, shapePath } from "./shapes.ts"
 export const BRUSHES = ["pencil", "brush", "calligraphy", "marker", "dotted", "crayon", "charcoal", "drybrush", "spray", "airbrush", "watercolor", "neon", "sketch", "confetti"]
 const OPEN = new Set(["line", "curve"])
 const MASK_MAX = 1500
-const RETOUCH_TOOLS = new Set<ToolName>(["clone", "heal", "mask"])
+const RETOUCH_TOOLS = new Set<ToolName>(["clone", "heal", "mask", "area"])
 
 const hex = ([r, g, b]: Iterable<number>): string => "#" + [r, g, b].map(v => v.toString(16).padStart(2, "0")).join("")
 
@@ -90,6 +90,13 @@ export class Tools {
         maskW: number; maskH: number; last: XY; radius: number
         prevId: string | undefined; prevEl: ImageSource | undefined; painted: boolean
     } | null
+    declare areaId: string | null
+    declare areaState: {
+        target: Photo; areaId: string; work: HTMLCanvasElement; origW: number; origH: number
+        maskW: number; maskH: number; last: XY; radius: number
+        prevId: string; prevEl: ImageSource | undefined; painted: boolean; neutral: boolean
+        raf: number | null; tint?: HTMLCanvasElement
+    } | null
     declare patchCanvas?: HTMLCanvasElement
     declare softBrush?: { el: HTMLCanvasElement; radius: number; softness: number }
 
@@ -101,7 +108,8 @@ export class Tools {
             brush: "pencil", size: 12, color1: "#1b1830", color2: "#ffffff", opacity: 1,
             shape: "rect", outline: false, fill: true, tolerance: 40, eraseAll: false,
             blend: { from: "#ffd21f", to: "#e4572e", direction: "down" },
-            maskMode: "hide", maskSoftness: 0.5
+            maskMode: "hide", maskSoftness: 0.5,
+            areaMode: "add", areaSoftness: 0.6
         }
         this.points = null
         this.tap = null
@@ -110,6 +118,8 @@ export class Tools {
         this.clonePicking = false
         this.cloneState = null
         this.healState = null
+        this.areaId = null
+        this.areaState = null
         this.maskState = null
         const c = this.canvas
         c.on("mouse:down", e => this.#down(e as TPointerEventInfo<MouseEvent>))
@@ -1008,6 +1018,15 @@ export class Tools {
         this.use("mask")
     }
 
+    startArea(target: FabricObject, id: string, mode: "add" | "remove" = this.options.areaMode): void {
+        if (!(target instanceof Photo) || !target.areas?.some(a => a.id === id)) return
+        this.editor.flushAdjust()
+        this.retouchUid = target.uid ?? null
+        this.areaId = id
+        this.options.areaMode = mode
+        this.use("area")
+    }
+
     setClonePicking(on: boolean): void {
         this.clonePicking = on
         this.editor.emit("options")
@@ -1017,6 +1036,7 @@ export class Tools {
         const target = this.retouchTarget
         this.#cancelRetouchStroke()
         this.retouchUid = null
+        this.areaId = null
         this.clonePicking = false
         this.use("select")
         if (target?.selectable) this.editor.select([target])
@@ -1029,9 +1049,19 @@ export class Tools {
             target.setMask(prevEl)
             this.canvas.requestRenderAll()
         }
+        if (this.areaState) {
+            const st = this.areaState
+            if (st.raf !== null) cancelAnimationFrame(st.raf)
+            st.target.setAreaMask(st.areaId, st.target.areas?.some(a => a.id === st.areaId) ? st.prevEl : undefined)
+            if (st.target._preview) st.target.finishPreview()
+            else st.target.applyFilters()
+            this.canvas.requestRenderAll()
+            this.#clear()
+        }
         this.cloneState = null
         this.healState = null
         this.maskState = null
+        this.areaState = null
     }
 
     #origSize(target: Photo): { orig: ImageSource; w: number; h: number } {
@@ -1163,6 +1193,39 @@ export class Tools {
             this.#maskDab(this.maskState, ip.x, ip.y)
             this.canvas.requestRenderAll()
             this.#ring(p, this.options.size)
+            return
+        }
+        if (this.name === "area") {
+            const area = this.areaId ? target.areas?.find(a => a.id === this.areaId) : undefined
+            if (!area) {
+                this.finishRetouch()
+                return
+            }
+            const { w, h } = this.#origSize(target)
+            if (!w || !h) return
+            const prevEl = target._areaMasks?.get(area.id)
+            const prevId = area.maskId
+            let maskW: number, maskH: number
+            let work: HTMLCanvasElement
+            if (prevEl) {
+                maskW = ("naturalWidth" in prevEl ? (prevEl.naturalWidth || prevEl.width) : prevEl.width) || 1
+                maskH = ("naturalHeight" in prevEl ? (prevEl.naturalHeight || prevEl.height) : prevEl.height) || 1
+                work = canvasOf(maskW, maskH)
+                work.getContext("2d")!.drawImage(prevEl, 0, 0, maskW, maskH)
+            } else {
+                const ratio = Math.min(1, MASK_MAX / Math.max(w, h))
+                maskW = Math.max(1, Math.round(w * ratio))
+                maskH = Math.max(1, Math.round(h * ratio))
+                work = canvasOf(maskW, maskH)
+            }
+            const ip = this.#toImagePoint(target, p)
+            const radius = this.#brushRadius(target)
+            target.setAreaMask(area.id, work)
+            const neutral = this.editor.isAreaNeutral(target, area.id)
+            this.areaState = { target, areaId: area.id, work, origW: w, origH: h, maskW, maskH, last: ip, radius, prevId, prevEl, painted: false, neutral, raf: null }
+            this.#areaDab(this.areaState, ip.x, ip.y)
+            this.#scheduleAreaRefresh(this.areaState)
+            this.#drawAreaPreview(this.areaState, p)
         }
     }
 
@@ -1208,6 +1271,25 @@ export class Tools {
             this.#ring(p, this.options.size)
             return
         }
+        if (this.areaState) {
+            const st = this.areaState
+            const ip = this.#toImagePoint(target, p)
+            const dist = Math.hypot(ip.x - st.last.x, ip.y - st.last.y)
+            const step = Math.max(1, st.radius * 0.25)
+            const count = Math.max(1, Math.ceil(dist / step))
+            for (let i = 1; i <= count; i++) {
+                const t = i / count
+                this.#areaDab(st, st.last.x + (ip.x - st.last.x) * t, st.last.y + (ip.y - st.last.y) * t)
+            }
+            st.last = ip
+            this.#scheduleAreaRefresh(st)
+            this.#drawAreaPreview(st, p)
+            return
+        }
+        if (this.name === "area" && (!this.areaId || !target.areas?.some(a => a.id === this.areaId))) {
+            this.finishRetouch()
+            return
+        }
         this.#preview(ctx => {
             this.#drawRing(ctx, p, this.options.size)
             if (this.name === "clone" && this.cloneSource) {
@@ -1217,7 +1299,7 @@ export class Tools {
     }
 
     #retouchUp(): void {
-        const hadStroke = Boolean(this.cloneState || this.healState || this.maskState)
+        const hadStroke = Boolean(this.cloneState || this.healState || this.maskState || this.areaState)
         if (hadStroke) this.#clear()
         if (this.cloneState) {
             const st = this.cloneState
@@ -1244,6 +1326,31 @@ export class Tools {
             const nextId = this.editor.keepCanvas(st.work)
             st.target.maskId = nextId
             st.target.setMask(st.work)
+            this.canvas.requestRenderAll()
+            this.editor.commit()
+            this.editor.emit("selection")
+            return
+        }
+        if (this.areaState) {
+            const st = this.areaState
+            this.areaState = null
+            if (st.raf !== null) cancelAnimationFrame(st.raf)
+            const live = this.retouchTarget
+            const idx = live?.areas?.findIndex(a => a.id === st.areaId) ?? -1
+            if (!st.painted || !live || idx < 0) {
+                st.target.setAreaMask(st.areaId, st.target.areas?.some(a => a.id === st.areaId) ? st.prevEl : undefined)
+                if (st.target._preview) st.target.finishPreview()
+                else st.target.applyFilters()
+                this.canvas.requestRenderAll()
+                return
+            }
+            const nextId = this.editor.keepCanvas(st.work)
+            const areas = live.areas!.slice()
+            areas[idx] = { ...areas[idx], maskId: nextId }
+            live.areas = areas
+            live.setAreaMask(st.areaId, st.work)
+            if (live._preview) live.finishPreview()
+            else live.applyFilters()
             this.canvas.requestRenderAll()
             this.editor.commit()
             this.editor.emit("selection")
@@ -1455,5 +1562,69 @@ export class Tools {
         g.restore()
         st.target.dirty = true
         st.painted = true
+    }
+
+    #areaDab(st: NonNullable<Tools["areaState"]>, imgX: number, imgY: number): void {
+        const sx = st.maskW / st.origW
+        const sy = st.maskH / st.origH
+        const mx = imgX * sx
+        const my = imgY * sy
+        const mr = Math.max(1, st.radius * Math.sqrt(sx * sy))
+        const alpha = this.#brushAlpha(mr, this.options.areaSoftness)
+        const d = alpha.width
+        const half = d / 2
+        const cL = Math.max(0, st.target.cropX) * sx
+        const cT = Math.max(0, st.target.cropY) * sy
+        const cW = Math.min(st.origW - Math.max(0, st.target.cropX), st.target.width) * sx
+        const cH = Math.min(st.origH - Math.max(0, st.target.cropY), st.target.height) * sy
+        const g = st.work.getContext("2d")!
+        g.save()
+        g.beginPath()
+        g.rect(cL, cT, cW, cH)
+        g.clip()
+        g.globalCompositeOperation = this.options.areaMode === "remove" ? "destination-out" : "source-over"
+        g.drawImage(alpha, mx - half, my - half)
+        g.restore()
+        st.target.dirty = true
+        st.painted = true
+    }
+
+    #scheduleAreaRefresh(st: NonNullable<Tools["areaState"]>): void {
+        if (st.raf !== null) return
+        st.raf = requestAnimationFrame(() => {
+            st.raf = null
+            if (this.areaState !== st) return
+            if (!st.target.previewFilters()) st.target.applyFilters()
+            this.canvas.requestRenderAll()
+        })
+    }
+
+    #drawAreaPreview(st: NonNullable<Tools["areaState"]>, p: XY): void {
+        this.#preview(ctx => {
+            if (st.neutral) {
+                // Show neutral areas as a green tint so people can see where they paint.
+                if (!st.tint) st.tint = canvasOf(st.maskW, st.maskH)
+                const tg = st.tint.getContext("2d")!
+                tg.setTransform(1, 0, 0, 1, 0, 0)
+                tg.globalCompositeOperation = "source-over"
+                tg.clearRect(0, 0, st.maskW, st.maskH)
+                tg.drawImage(st.work, 0, 0)
+                tg.globalCompositeOperation = "source-in"
+                tg.fillStyle = "rgba(11, 122, 92, 0.45)"
+                tg.fillRect(0, 0, st.maskW, st.maskH)
+                const sx = st.maskW / st.origW, sy = st.maskH / st.origH
+                const cL = Math.max(0, st.target.cropX) * sx
+                const cT = Math.max(0, st.target.cropY) * sy
+                const cW = Math.min(st.origW - Math.max(0, st.target.cropX), st.target.width) * sx
+                const cH = Math.min(st.origH - Math.max(0, st.target.cropY), st.target.height) * sy
+                if (cW > 0 && cH > 0) {
+                    ctx.save()
+                    ctx.transform(...st.target.calcTransformMatrix())
+                    ctx.drawImage(st.tint, cL, cT, cW, cH, -st.target.width / 2, -st.target.height / 2, cW / sx, cH / sy)
+                    ctx.restore()
+                }
+            }
+            this.#drawRing(ctx, p, this.options.size)
+        })
     }
 }

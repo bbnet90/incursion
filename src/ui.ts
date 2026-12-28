@@ -10,10 +10,12 @@ import { deleteDesign, lastDesign, listDesigns, allSaved, setCurrent, loadDesign
 import { AI_MODELS, askDesign } from "./ai.ts"
 import { isSimple, readSimple } from "./simple.ts"
 import { DESIGNS, RATIOS, ratioSize, SIZES } from "./templates.ts"
-import { BLENDS, FRAMES, isClosedShape, LOOKS, newId, safeBlend, rgba } from "./editor.ts"
-import type { Editor, LookId } from "./editor.ts"
+import { AREA_LIMIT, BLENDS, FRAMES, isClosedShape, LOOKS, newId, safeBlend, rgba } from "./editor.ts"
+import type { Adjustments, Editor, LookId } from "./editor.ts"
 import { dataURL, encode, Photo } from "./pictures.ts"
 import { BrushStroke } from "./vector.ts"
+import { removeBackground } from "./remover.ts"
+import type { RemoverState } from "./remover.ts"
 import { colourPicker, parseColour } from "./colour.ts"
 import { DEFAULT_CURVE, safeCurve, sampleCurvePath } from "./tone.ts"
 import type { Curve } from "./tone.ts"
@@ -123,6 +125,8 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
     let guideDrag: { axis: "x" | "y"; index: number; moved: boolean; existed: boolean } | null = null
     const pageThumbs = new WeakMap<State, string>()
     let pageThumbTask: Promise<void> | null = null, pageThumbAgain = false, pagesShown = false
+    let cutting: { uid: string; state: RemoverState; stop: AbortController } | null = null // the photo that is losing its background
+    let cutNext = false // the next photo from the file picker loses its background at once
     let photoTarget: FabricObject | null = null // closed shape waiting for a photo from the file picker
     const HEX_COLOR = /^#[0-9a-f]{6}$/i
     function loadColours(key: string): string[] {
@@ -483,7 +487,49 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         editor.add(editor.centre(o))
     }
 
+    // In the Photos menu: works on the chosen photo, or asks for one.
+    function backgroundPart(): Child[] {
+        if (cutting) return [
+            h("div", { class: "cutting", role: "status" }, h("span", { class: "spinner" }), h("span", {}, t(cutting.state === "loading" ? "removerLoading" : "removerWorking"))),
+            h("button", { class: "plain wide", type: "button", onclick: () => cutting?.stop.abort() }, svg("x"), t("cancel"))
+        ]
+        const o = editor.active
+        return [
+            h("button", { class: "plain wide", type: "button", onclick: () => {
+                if (o instanceof Photo && o.kind === "image") return void cutBackground(o)
+                photoTarget = null
+                cutNext = true
+                $("photos")!.click()
+            } }, svg("image-minus"), t("removeBackground")),
+            h("p", { class: "hint" }, t("removeBackgroundHint"))
+        ]
+    }
+
+    async function cutBackground(o: Photo) {
+        if (cutting || !o.uid) return
+        editor.flushAdjust()
+        const uid = o.uid, asset = o.assetId, el = o._originalElement, mine = generation, stop = new AbortController()
+        const show = () => { if (state.panel === "photos") drawPanel() }
+        cutting = { uid, state: "loading", stop }
+        show()
+        try {
+            const w = ("naturalWidth" in el && el.naturalWidth) || el.width, high = ("naturalHeight" in el && el.naturalHeight) || el.height
+            const mask = await removeBackground(el, w, high, s => { if (cutting) { cutting.state = s; show() } }, stop.signal)
+            const now = editor.byId(uid) // undo and opening a file make new objects
+            if (mine !== generation || !(now instanceof Photo) || now.assetId !== asset) return
+            editor.cutBackground(now, mask)
+            toast(t("removerDone"))
+        } catch (error) {
+            if ((error as Error).name !== "AbortError") { console.warn(error); toast(t((error as Error).message === "missing" ? "removerMissing" : "removerFailed")) }
+        } finally {
+            cutting = null
+            show()
+        }
+    }
+
     async function addPhotos(files: File[] | FileList, at?: XY | null) {
+        const cut = cutNext
+        cutNext = false
         tools.use("select")
         let offset = 0
         const mine = generation
@@ -499,6 +545,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
                 if (mine !== generation) return
                 placePhoto(image, at && { x: at.x + offset, y: at.y + offset })
                 offset += editor.page.width * .03
+                if (cut) await cutBackground(image as Photo)
             } catch {
                 toast(t("photoFailed", file.name || t("image")))
             }
@@ -1078,8 +1125,9 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
             ]
         },
         photos: () => [
-            h("button", { class: "main wide", type: "button", onclick: () => { photoTarget = null; $("photos")!.click() } }, svg("plus"), t("choosePhoto")),
+            h("button", { class: "main wide", type: "button", onclick: () => { photoTarget = null; cutNext = false; $("photos")!.click() } }, svg("plus"), t("choosePhoto")),
             h("p", { class: "hint" }, t("photoHint")),
+            ...backgroundPart(),
             editor.assets.size > 0 && h("h2", {}, t("inDesign")),
             h("div", { class: "grid" }, usedPhotos().map(src => h("button", { class: "photo", type: "button", "aria-label": t("image"), onclick: async () => { tools.use("select"); placePhoto(await editor.image(src)) } }, h("img", { src, alt: "" }))))
         ],
@@ -1587,7 +1635,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
 
     function drawBar() {
         const bar = $("bar")!, o = editor.active
-        const retouching = tools.name === "clone" || tools.name === "heal" || tools.name === "mask"
+        const retouching = tools.name === "clone" || tools.name === "heal" || tools.name === "mask" || tools.name === "area"
         if (picker && bar.contains(picker.anchor) && live.barFor === (o?.uid ?? "many")) return // its colour is being chosen
         const barKey = o?.uid ?? (retouching ? tools.name : "many")
         // Keep the control that is being used: a slider or colour window must not disappear.
@@ -1600,6 +1648,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
                 ...([[t("square"), 1], ["4:5", 4 / 5], ["9:16", 9 / 16], ["16:9", 16 / 9], ["3:2", 3 / 2]] as [string, number][]).map(([label, ratio]) => h("button", { class: "icon", type: "button", onclick: () => tools.cropRatio(ratio) }, label)))
             return
         }
+        const pop = (key: string, name: string, label: string, content: () => Child) => { const b: HTMLButtonElement = button(name, label, () => openPopup(b, key, ...[content()].flat()), { text: true, "aria-expanded": "false" }); return b }
         if (retouching && tools.retouchTarget) {
             const target = tools.retouchTarget
             const items: Child[] = [h("button", { class: "main", type: "button", onclick: () => tools.finishRetouch() }, svg("check"), t("done")), gap()]
@@ -1612,6 +1661,19 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
                     barSlider(t("softness"), Math.round(tools.options.maskSoftness * 100), 0, 100, 1, v => { tools.options.maskSoftness = v / 100 }, v => v + "%"),
                 )
                 if (target.maskId) items.push(gap(), button("trash-2", t("removeMask"), () => { editor.removeMask(target); drawBar() }, { text: true }))
+            } else if (tools.name === "area") {
+                const id = tools.areaId!, mode = (m: "add" | "remove") => () => { tools.options.areaMode = m; drawBar() }
+                items.push(
+                    ...(target.areas ?? []).map((a, i) => h("button", { class: "icon area-chip", type: "button", title: `${t("area")} ${i + 1}`, "aria-label": `${t("area")} ${i + 1}`, "aria-pressed": String(a.id === id), onclick: () => { tools.startArea(target, a.id); drawBar() } }, String(i + 1))),
+                    (target.areas?.length ?? 0) < AREA_LIMIT && button("plus", t("newArea"), () => newArea(target)),
+                    gap(),
+                    pop("adjust", "sliders-horizontal", t("areaFilters"), () => adjustPart(target, id)),
+                    button("brush", t("areaAdd"), mode("add"), { text: true, "aria-pressed": String(tools.options.areaMode === "add") }),
+                    button("eraser", t("areaRemove"), mode("remove"), { text: true, "aria-pressed": String(tools.options.areaMode === "remove") }),
+                    barSlider(t("size"), tools.options.size, 4, 400, 1, v => { tools.options.size = v }),
+                    barSlider(t("softness"), Math.round(tools.options.areaSoftness * 100), 0, 100, 1, v => { tools.options.areaSoftness = v / 100 }, v => v + "%"),
+                    gap(), button("trash-2", t("removeArea"), () => { editor.removeArea(target, id); const next = target.areas?.at(-1); if (next) { tools.startArea(target, next.id); drawBar() } else tools.finishRetouch() }),
+                )
             } else {
                 items.push(
                     button("stamp", t("clone"), () => tools.startRetouch("clone", target), { text: true, "aria-pressed": String(tools.name === "clone") }),
@@ -1630,7 +1692,6 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
             return
         }
         const parts: Child[] = [], many = editor.selected.length > 1
-        const pop = (key: string, name: string, label: string, content: () => Child) => { const b: HTMLButtonElement = button(name, label, () => openPopup(b, key, ...[content()].flat()), { text: true, "aria-expanded": "false" }); return b }
         const fillGradient = () => pop("gradient", "blend", t("gradient"), () => {
             const box = h("div"), picture = o instanceof FabricImage && o.kind === "image"
             const strength = () => box.replaceChildren(...(o?.tint ? [slider(t("strength"), Math.round(o.tint.strength * 100), 5, 100, 5, v => editor.setTintStrength(v / 100), v => v + "%")] : []))
@@ -1675,13 +1736,14 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
                 pop("mask", "venetian-mask", t("mask"), () => maskPart(o)),
             )
             if (!drawn && o instanceof FabricImage) parts.push(pop("adjust", "sliders-horizontal", t("adjust"), () => adjustPart(o)))
+            if (!drawn && o instanceof Photo) parts.push(button("contrast", t("areas"), () => { const last = o.areas?.at(-1); if (last) tools.startArea(o, last.id, "add"); else newArea(o) }, { text: true }))
         } else if (!(o instanceof Group) && !many) {
             const open = o.fill === null || o.shapeId === "line" || o.shapeId === "curve"
             if (!open) parts.push(colorInput(t("color"), o.fill, c => editor.update({ fill: c }), true), button("square", t("noBackground"), () => { editor.update({ fill: "transparent", ...(o.stroke ? {} : { stroke: hexOf(o.fill), strokeWidth: 8 }) }); drawBar() }))
             else parts.push(colorInput(t("color"), o.stroke, c => editor.update({ stroke: c }), true))
             parts.push(fillGradient())
             parts.push(pop("outline", "sliders-horizontal", t("outline"), () => outlinePart(o)))
-            if (isClosedShape(o)) parts.push(button("image-plus", t("photoInside"), () => { photoTarget = o; $("photos")!.click() }, { text: true }))
+            if (isClosedShape(o)) parts.push(button("image-plus", t("photoInside"), () => { photoTarget = o; cutNext = false; $("photos")!.click() }, { text: true }))
         }
         if (many || o instanceof Group) parts.push(fillGradient())
         if (parts.length) parts.push(gap())
@@ -1691,6 +1753,15 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         if (o instanceof Group && !many) parts.push(button("ungroup", t("ungroup"), () => editor.ungroup(), { text: true }))
         parts.push(button("copy", t("duplicate"), () => editor.duplicate()), button("trash-2", t("remove"), () => editor.remove()))
         bar.replaceChildren(...parts as (Node | string)[])
+    }
+
+    // A new area starts empty, with a brush that fits the photo.
+    function newArea(o: Photo) {
+        const id = editor.addArea(o)
+        tools.options.size = Math.max(40, Math.min(400, Math.round(Math.min(o.getScaledWidth(), o.getScaledHeight()) / 5)))
+        tools.startArea(o, id, "add")
+        drawBar()
+        toast(t("areaHint"))
     }
 
     function retouchPart(o: Photo) {
@@ -1796,7 +1867,10 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         return h("div", { class: "curve-wrap" }, h("span", { class: "curve-title" }, t("toneCurve")), box)
     }
 
-    function adjustPart(o: FabricImage) {
+    // The sliders work on the whole photo, or only on one painted area of it.
+    function adjustPart(o: FabricImage, area?: string) {
+        const get = () => area && o instanceof Photo ? editor.areaValues(o, area) : editor.adjustments(o)
+        const set = (values: Partial<Adjustments>) => { if (area && o instanceof Photo) editor.adjustArea(o, area, values); else editor.adjust(values) }
         const wrap = h("div")
         let moreOpen = false
         const keepInView = () => {
@@ -1806,34 +1880,34 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
             popup.box.style.top = top + "px"
         }
         const draw = () => {
-            const a = editor.adjustments(o)
+            const a = get()
             const more = h("details", { class: "more-adjust", open: moreOpen, ontoggle: e => { moreOpen = (e.target as HTMLDetailsElement).open; keepInView() } },
                 h("summary", {}, t("more")),
-                slider(t("temperature"), Math.round(a.temperature * 100), -100, 100, 1, v => editor.adjust({ temperature: v / 100 })),
-                slider(t("hue"), Math.round(a.hue * 180), -180, 180, 1, v => editor.adjust({ hue: v / 180 }), v => v + "°"),
-                slider(t("shadows"), Math.round(a.shadows * 100), -100, 100, 1, v => editor.adjust({ shadows: v / 100 })),
-                slider(t("highlights"), Math.round(a.highlights * 100), -100, 100, 1, v => editor.adjust({ highlights: v / 100 })),
-                slider(t("blacks"), Math.round(a.blacks * 100), -100, 100, 1, v => editor.adjust({ blacks: v / 100 })),
-                slider(t("whites"), Math.round(a.whites * 100), -100, 100, 1, v => editor.adjust({ whites: v / 100 })),
-                slider(t("midtones"), Math.round(a.midtones * 100), -100, 100, 1, v => editor.adjust({ midtones: v / 100 })),
-                slider(t("sharpness"), Math.round(a.sharpness * 100), 0, 100, 1, v => editor.adjust({ sharpness: v / 100 })),
+                slider(t("temperature"), Math.round(a.temperature * 100), -100, 100, 1, v => set({ temperature: v / 100 })),
+                slider(t("hue"), Math.round(a.hue * 180), -180, 180, 1, v => set({ hue: v / 180 }), v => v + "°"),
+                slider(t("shadows"), Math.round(a.shadows * 100), -100, 100, 1, v => set({ shadows: v / 100 })),
+                slider(t("highlights"), Math.round(a.highlights * 100), -100, 100, 1, v => set({ highlights: v / 100 })),
+                slider(t("blacks"), Math.round(a.blacks * 100), -100, 100, 1, v => set({ blacks: v / 100 })),
+                slider(t("whites"), Math.round(a.whites * 100), -100, 100, 1, v => set({ whites: v / 100 })),
+                slider(t("midtones"), Math.round(a.midtones * 100), -100, 100, 1, v => set({ midtones: v / 100 })),
+                slider(t("sharpness"), Math.round(a.sharpness * 100), 0, 100, 1, v => set({ sharpness: v / 100 })),
                 curvePart(a.curve),
             )
             wrap.replaceChildren(
-                looksPart(o),
-                ...(["brightness", "contrast", "saturation"] as const).map(k => slider(t(k), Math.round(a[k] * 100), -100, 100, 1, v => editor.adjust({ [k]: v / 100 }))),
-                slider(t("blur"), Math.round(a.blur * 100), 0, 100, 1, v => editor.adjust({ blur: v / 100 })),
-                check(t("grayscale"), a.grayscale, v => editor.adjust({ grayscale: v })),
-                slider(t("corners"), Math.round((o.radius || 0) * 200), 0, 100, 1, v => editor.round(v / 200), v => v + "%"),
+                looksPart(o, get().look, set),
+                ...(["brightness", "contrast", "saturation"] as const).map(k => slider(t(k), Math.round(a[k] * 100), -100, 100, 1, v => set({ [k]: v / 100 }))),
+                slider(t("blur"), Math.round(a.blur * 100), 0, 100, 1, v => set({ blur: v / 100 })),
+                check(t("grayscale"), a.grayscale, v => set({ grayscale: v })),
+                area ? "" : slider(t("corners"), Math.round((o.radius || 0) * 200), 0, 100, 1, v => editor.round(v / 200), v => v + "%"),
                 more,
                 h("button", { class: "plain wide", type: "button", style: "margin-top:10px", onclick: () => {
-                    editor.adjust({
+                    set({
                         brightness: 0, contrast: 0, saturation: 0, blur: 0, grayscale: false,
                         temperature: 0, hue: 0, shadows: 0, highlights: 0,
                         blacks: 0, whites: 0, midtones: 0, sharpness: 0,
                         curve: [...DEFAULT_CURVE],
                     })
-                    editor.round(0)
+                    if (!area) editor.round(0)
                     draw()
                 } }, svg("rotate-ccw"), t("reset")),
             )
@@ -1859,7 +1933,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         ]
     }
 
-    function looksPart(o: FabricImage) {
+    function looksPart(o: FabricImage, now: LookId, set: (values: Partial<Adjustments>) => void) {
         const size = 64, base = document.createElement("canvas")
         base.width = base.height = size
         const bg = base.getContext("2d")!
@@ -1881,13 +1955,12 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
             c.getContext("2d")!.putImageData(copy, 0, 0)
             return c.toDataURL()
         }
-        const now = editor.adjustments(o).look
         const buttons: HTMLButtonElement[] = []
         for (const id of Object.keys(LOOKS) as LookId[]) {
             const btn: HTMLButtonElement = h("button", {
                 type: "button", class: "look", "aria-pressed": String(now === id), title: t("look-" + id),
                 onclick: () => {
-                    editor.adjust({ look: id })
+                    set({ look: id })
                     buttons.forEach(b => b.setAttribute("aria-pressed", String(b === btn)))
                 }
             }, h("img", { src: preview(LOOKS[id]), alt: "" }), h("span", {}, t("look-" + id)))
@@ -2353,7 +2426,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         if (target && files[0]) fillShape(target, files[0])
         else if (files.length) addPhotos(files)
     })
-    $("photos")!.addEventListener("cancel", () => { photoTarget = null })
+    $("photos")!.addEventListener("cancel", () => { photoTarget = null; cutNext = false })
     $("project")!.addEventListener("change", e => { if ((e.target as HTMLInputElement).files![0]) openProject((e.target as HTMLInputElement).files![0]); (e.target as HTMLInputElement).value = "" })
     addEventListener("pointerdown", e => {
         const on = e.target as Node
@@ -2381,7 +2454,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         }
         saveSoon()
         if ((e as CustomEvent<{ restored?: boolean }>).detail?.restored) {
-            if (["clone", "heal", "mask"].includes(tools.name) && !tools.retouchTarget) tools.use("select")
+            if (["clone", "heal", "mask", "area"].includes(tools.name) && !tools.retouchTarget) tools.use("select")
             closePopup(); drawBar(); drawRulers(); if (state.panel === "page") drawPanel()
         }
         else refreshPageThumbs()
@@ -2392,7 +2465,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
     editor.addEventListener("tool", () => { closePopup(); drawBar(); drawView(); if (["draw", "shapes"].includes(state.panel!)) drawPanel() })
     editor.addEventListener("options", () => {
         if (["draw", "shapes"].includes(state.panel!)) drawPanel()
-        if (["clone", "heal", "mask"].includes(tools.name)) drawBar()
+        if (["clone", "heal", "mask", "area"].includes(tools.name)) drawBar()
     })
     editor.addEventListener("crop", () => { closePopup(); drawBar() })
     editor.addEventListener("hint", e => toast(t((e as CustomEvent<{ key: string }>).detail.key)))

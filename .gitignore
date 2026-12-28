@@ -9,6 +9,7 @@ src-tauri/gen/schemas/
 keystore.properties
 *.apk
 dist-web/
+models/*.onnx
 
 # Keys and secrets
 .env*

@@ -1,0 +1,12 @@
+# Tells Command Center how to show and open Incursion. This one file is the whole connection.
+manifest_version = 1
+
+[module]
+id = "incursion"
+title = "Incursion"
+version = "0.3.2"
+
+[commands]
+panel = ["python", "linux/command_center.py", "panel"]
+open = ["python", "linux/command_center.py"]
+timeout = 5
