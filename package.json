@@ -1,12 +1,13 @@
 {
   "name": "tasarim-atolyesi",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Offline drag and drop design and drawing app in one HTML file",
   "scripts": {
     "check": "tsc",
     "build": "tsc && node build.mjs",
+    "web": "npm run build && node web/build.mjs",
     "test": "node --test tests/*.test.mjs"
   },
   "license": "MIT",

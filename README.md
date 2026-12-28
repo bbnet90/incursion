@@ -59,5 +59,9 @@ The code is TypeScript. `npm run build` checks the types and puts everything int
 | `src/shapes.ts`, `raster.ts`, `snap.ts` | shape outlines, paint bucket, alignment maths |
 | `src/types.ts` | the data that several files share: a good place to start reading |
 | `linux/` | the Linux window and installer |
+| `src-tauri/` | the Android app (Tauri): a small Rust shell around the same page |
+| `web/` | the web version: `npm run web` makes the folder `dist-web/`, which any web host can serve |
+| `src/heal.ts`, `tone.ts` | spot healing, detailed colours |
+| `src/pdf.ts`, `zip.ts` | PDF and ZIP files |
 
 Uses [Fabric.js](https://fabricjs.com) (MIT), [Lucide](https://lucide.dev) icons (ISC) and fonts under the SIL Open Font License.
