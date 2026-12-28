@@ -8,6 +8,7 @@ export interface Rect { left: number; top: number; width: number; height: number
 interface Size { width: number; height: number }
 interface Pos { left: number; top: number }
 export interface Guide { axis: Axis; pos: number; from: number; to: number }
+export interface ExtraGuides { x?: number[]; y?: number[] }
 interface SnapResult { dx: number; dy: number; guides: Guide[] }
 interface FitResult { width: number; height: number; scale: number }
 interface SnapCandidate {
@@ -17,7 +18,7 @@ interface SnapCandidate {
   targetRank: number
   offset: number
   pos: number
-  source: "page" | "other"
+  source: "page" | "guide" | "other"
   index: number | null
 }
 
@@ -36,9 +37,9 @@ interface SnapCandidate {
  * @param {number} threshold
  * @returns {{dx:number,dy:number,guides:{axis:string,pos:number,from:number,to:number}[]}}
  */
-export function snapRect(moving: Rect, others: Rect[] | null | undefined, page: Size | null | undefined, threshold: number): SnapResult {
-  const x = snapAxis('x', moving, others, page, threshold);
-  const y = snapAxis('y', moving, others, page, threshold);
+export function snapRect(moving: Rect, others: Rect[] | null | undefined, page: Size | null | undefined, threshold: number, extra?: ExtraGuides | null): SnapResult {
+  const x = snapAxis('x', moving, others, page, threshold, extra?.x);
+  const y = snapAxis('y', moving, others, page, threshold, extra?.y);
 
   const dx = x ? x.offset : 0;
   const dy = y ? y.offset : 0;
@@ -62,7 +63,7 @@ export function snapRect(moving: Rect, others: Rect[] | null | undefined, page: 
  * tie-breaks (page first, others in order, moving centre/start/end).
  * Returns {offset, pos, source, index} or null when nothing matches.
  */
-function snapAxis(axis: Axis, moving: Rect, others: Rect[] | null | undefined, page: Size | null | undefined, threshold: number): SnapCandidate | null {
+function snapAxis(axis: Axis, moving: Rect, others: Rect[] | null | undefined, page: Size | null | undefined, threshold: number, extra?: number[] | null): SnapCandidate | null {
   const isX = axis === 'x';
   const mStart = isX ? moving.left : moving.top;
   const mSize = isX ? moving.width : moving.height;
@@ -74,7 +75,7 @@ function snapAxis(axis: Axis, moving: Rect, others: Rect[] | null | undefined, p
 
   let best: SnapCandidate | null = null;
 
-  const consider = (target: number, mPos: number, sourceRank: number, movingRank: number, targetRank: number, source: "page" | "other", index: number | null): void => {
+  const consider = (target: number, mPos: number, sourceRank: number, movingRank: number, targetRank: number, source: "page" | "guide" | "other", index: number | null): void => {
     const diff = Math.abs(target - mPos);
     if (diff > threshold) return;
     const cand = {
@@ -94,6 +95,14 @@ function snapAxis(axis: Axis, moving: Rect, others: Rect[] | null | undefined, p
     }
   }
 
+  if (extra) {
+    for (let g = 0; g < extra.length; g++) {
+      for (const ms of movingSides) {
+        consider(extra[g], ms.pos, 1, ms.rank, g, 'guide', g);
+      }
+    }
+  }
+
   const list = others || [];
   for (let i = 0; i < list.length; i++) {
     const o = list[i];
@@ -102,7 +111,7 @@ function snapAxis(axis: Axis, moving: Rect, others: Rect[] | null | undefined, p
     const sides = [oStart, oStart + oSize / 2, oStart + oSize];
     for (let t = 0; t < 3; t++) {
       for (const ms of movingSides) {
-        consider(sides[t], ms.pos, i + 1, ms.rank, t, 'other', i);
+        consider(sides[t], ms.pos, i + 2, ms.rank, t, 'other', i);
       }
     }
   }
@@ -127,9 +136,9 @@ function crossExtent(extentAxis: Axis, mx: number, my: number, moving: Rect, sna
   const mEnd = mStart + (isY ? moving.height : moving.width);
   let oStart: number;
   let oEnd: number;
-  if (snap.source === 'page') {
+  if (snap.source === 'page' || snap.source === 'guide') {
     oStart = 0;
-    oEnd = isY ? page!.height : page!.width;
+    oEnd = page ? (isY ? page.height : page.width) : mEnd;
   } else {
     const o = others![snap.index!];
     oStart = isY ? o.top : o.left;

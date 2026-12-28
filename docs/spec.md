@@ -9,7 +9,7 @@ One offline HTML file (dist/tasarim-atolyesi.html) opened with file:// in Firefo
 
 ## Features
 1. Templates: Instagram post 1080x1080, story 1080x1920, poster 2480x3508, logo 1000x1000, presentation 1920x1080, business card, blank page of any size. Around 12 designed templates made of editable objects.
-2. Text: heading, subheading, body, inline editing, font, size, colour, bold, italic, underline, align, spacing, outline, shadow.
+2. Text: heading, subheading, body, inline editing, font (built-in, system, and user-added .ttf/.otf/.woff/.woff2 fonts), size, colour, bold, italic, underline, strikethrough, bullet lists, curved text, align, spacing, outline, shadow.
 3. Photos: drag from the file manager, paste, file button. PNG/WebP/SVG transparency always preserved. Crop, flip, opacity, rounded corners, brightness, contrast, saturation, grayscale, blur. No background remover (decided 28 December).
 4. MS Paint tools: select, free-form select, crop, resize, rotate, flip, pencil, brushes (round, calligraphy, marker, crayon, airspray, watercolour), eraser, fill bucket, colour picker, magnifier, text, shapes with outline and fill, line size, colour 1 and colour 2, palette, undo, redo, rulers, gridlines.
    Shapes: line, curve, oval, rectangle, rounded rectangle, polygon, triangle, right triangle, diamond, pentagon, hexagon, arrows (4), stars (4, 5, 6 points), 3 callouts, heart, lightning.

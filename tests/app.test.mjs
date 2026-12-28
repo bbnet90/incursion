@@ -1539,3 +1539,232 @@ test("my colours: add, use, remove, survive reload, and ignore broken storage", 
     assert.equal(new Set(filtered).size, 20)
     clean()
 })
+
+test("curved text: bends pixels, keeps lines/width/centre, survives undo/reload/editing, rejects bad curve in file", async () => {
+    const start = await run(() => {
+        const o = studio.editor.text("MMMMM\nMMMMM", { left: 240, top: 440, width: 600, fontSize: 60, fill: "#000000", fontFamily: "Inter" })
+        studio.editor.add(o)
+        const c = o.getCenterPoint()
+        return { text: o.text, width: o.width, cx: c.x, cy: c.y, lines: o.textLines.length }
+    })
+    assert.equal(start.lines, 2)
+    await page.locator("#bar").getByRole("button", { name: "Curve" }).click()
+    await page.locator(".pop").getByRole("slider", { name: "Curve" }).fill("50")
+    await page.locator(".pop").getByRole("slider", { name: "Curve" }).dispatchEvent("input")
+    await settle()
+    const curvedInfo = await run(() => {
+        const o = studio.editor.objects[0], c = o.getCenterPoint()
+        const canvas = studio.editor.render()
+        const { width, height } = canvas
+        const data = canvas.getContext("2d").getImageData(0, 0, width, height).data
+        const avgY = (x0, x1) => {
+            let sum = 0, count = 0
+            for (let y = 0; y < height; y++) {
+                for (let x = x0; x < x1; x++) {
+                    const i = (y * width + x) * 4
+                    if (data[i] < 128) { sum += y; count++ }
+                }
+            }
+            return count ? sum / count : null
+        }
+        const b = o.getBoundingRect()
+        const midX0 = Math.floor(b.left + b.width * 0.42), midX1 = Math.floor(b.left + b.width * 0.58)
+        const leftX0 = Math.floor(b.left), leftX1 = Math.floor(b.left + b.width * 0.2)
+        const rightX0 = Math.floor(b.left + b.width * 0.8), rightX1 = Math.floor(b.left + b.width)
+        return {
+            curve: o.curve, text: o.text, lines: o.textLines.length,
+            cx: c.x, cy: c.y,
+            midY: avgY(midX0, midX1), leftY: avgY(leftX0, leftX1), rightY: avgY(rightX0, rightX1),
+            svg: studio.editor.toSVG()
+        }
+    })
+    assert.equal(curvedInfo.curve, 50)
+    assert.equal(curvedInfo.text, "MMMMM\nMMMMM")
+    assert.equal(curvedInfo.lines, 1)
+    near([curvedInfo.cx, curvedInfo.cy], [start.cx, start.cy])
+    assert.ok(curvedInfo.midY !== null && curvedInfo.leftY !== null && curvedInfo.rightY !== null)
+    assert.ok(curvedInfo.midY < curvedInfo.leftY - 15 && curvedInfo.midY < curvedInfo.rightY - 15, JSON.stringify(curvedInfo))
+    assert.match(curvedInfo.svg, /<tspan[^>]*rotate=/)
+    // Double-click edits straight, exiting bends again
+    const editState = await run(() => {
+        const o = studio.editor.objects[0]
+        o.enterEditing()
+        const whileEditing = { isCurved: o.isCurved(), hasPath: Boolean(o.path), width: o.width, lines: o.textLines.length }
+        o.exitEditing()
+        return { whileEditing, after: { isCurved: o.isCurved(), hasPath: Boolean(o.path), curve: o.curve } }
+    })
+    assert.deepEqual(editState.whileEditing, { isCurved: false, hasPath: false, width: start.width, lines: 2 })
+    assert.deepEqual(editState.after, { isCurved: true, hasPath: true, curve: 50 })
+    // Survives reload
+    await page.waitForTimeout(1100)
+    await page.reload()
+    await page.waitForSelector("html[data-ready]")
+    assert.equal(await run(() => studio.editor.objects[0].curve), 50)
+    // Back to straight restores lines, width and centre
+    await run(() => studio.editor.select([studio.editor.objects[0]]))
+    await page.locator("#bar").getByRole("button", { name: "Curve" }).click()
+    await page.locator(".pop").getByRole("button", { name: "Straight" }).click()
+    await settle()
+    const straight = await run(() => {
+        const o = studio.editor.objects[0], c = o.getCenterPoint()
+        return { curve: o.curve, text: o.text, width: o.width, lines: o.textLines.length, cx: c.x, cy: c.y }
+    })
+    assert.equal(straight.curve, 0)
+    assert.equal(straight.text, start.text)
+    assert.equal(straight.lines, 2)
+    near([straight.width, straight.cx, straight.cy], [start.width, start.cx, start.cy])
+    // Undo brings curve back
+    await page.keyboard.press("Control+z")
+    await settle()
+    assert.equal(await run(() => studio.editor.objects[0].curve), 50)
+    // Invalid curve values in a file become 0
+    const badCurves = await run(async () => {
+        const out = []
+        for (const bad of [200, -101, 12.5, "50", null]) {
+            const p = await studio.editor.project()
+            p.objects[0].curve = bad
+            await studio.editor.open(p)
+            out.push(studio.editor.objects[0].curve)
+        }
+        return out
+    })
+    assert.deepEqual(badCurves, [0, 0, 0, 0, 0])
+    clean()
+})
+
+test("own fonts: add, use, reload, project file in fresh context, and broken file shows message", async () => {
+    const fontSrc = new URL("../node_modules/@fontsource/inter/files/inter-latin-400-normal.woff2", import.meta.url).pathname
+    const fontPath = join(dir, "My Custom Font.woff2")
+    await writeFile(fontPath, await readFile(fontSrc))
+    const brokenPath = join(dir, "BrokenFont.ttf")
+    await writeFile(brokenPath, "not a real font file")
+    await panel("Text")
+    // Broken file shows friendly message
+    await page.setInputFiles("#fonts", brokenPath)
+    await page.waitForTimeout(200)
+    assert.match(await page.locator("#toast").textContent(), /could not be loaded/)
+    // Add valid own font
+    await page.setInputFiles("#fonts", fontPath)
+    await page.waitForFunction(() => [...document.fonts].some(f => f.family === "My Custom Font" && f.status === "loaded"))
+    assert.equal(await page.locator("#panel h2", { hasText: "My fonts" }).count(), 1)
+    await page.locator("#panel .font-row .bigtext", { hasText: "My Custom Font" }).click()
+    await page.waitForFunction(() => studio.editor.objects.length === 1)
+    assert.equal(await run(() => studio.editor.objects[0].fontFamily), "My Custom Font")
+    // Own font stands first in bar dropdown
+    const firstOpt = await page.locator("#bar select[aria-label='Font'] optgroup option").first().textContent()
+    assert.equal(firstOpt, "My Custom Font")
+    // Save project file includes the used own font; My designs record does not
+    const saved = await run(async () => {
+        const p = await studio.editor.project()
+        return { hasFont: Boolean(p.fonts?.["My Custom Font"]), url: p.fonts?.["My Custom Font"]?.slice(0, 20), json: JSON.stringify(p) }
+    })
+    assert.equal(saved.hasFont, true)
+    assert.match(saved.url, /^data:font\/woff2/)
+    await page.waitForTimeout(1100)
+    // Reload keeps font loaded before last design opens
+    await page.reload()
+    await page.waitForSelector("html[data-ready]")
+    assert.equal(await run(() => [...document.fonts].some(f => f.family === "My Custom Font" && f.status === "loaded")), true)
+    assert.equal(await run(() => studio.editor.objects[0].fontFamily), "My Custom Font")
+    // Stored design in IndexedDB must not embed the font bytes again
+    const idbHasFonts = await run(async () => {
+        const db = await new Promise((res, rej) => { const r = indexedDB.open("tasarim-atolyesi", 1); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error) })
+        const id = await new Promise(res => { const t = db.transaction("designs", "readonly").objectStore("designs").get("current"); t.onsuccess = () => res(t.result) })
+        const d = await new Promise(res => { const t = db.transaction("designs", "readonly").objectStore("designs").get("design:" + id); t.onsuccess = () => res(t.result) })
+        db.close()
+        return Boolean(d?.fonts)
+    })
+    assert.equal(idbHasFonts, false)
+    // Opening project file in a fresh browser context imports the font
+    const projectPath = join(dir, "with-font.json")
+    await writeFile(projectPath, saved.json)
+    const freshCtx = await browser.newContext({ viewport: { width: 1300, height: 850 }, colorScheme: "light" })
+    const freshPage = await freshCtx.newPage()
+    const freshErrors = []
+    freshPage.on("pageerror", e => freshErrors.push(e.message))
+    freshPage.on("console", m => m.type() === "error" && freshErrors.push(m.text()))
+    await freshPage.goto(file)
+    await freshPage.waitForSelector("html[data-ready]")
+    await freshPage.setInputFiles("#project", projectPath)
+    await freshPage.waitForFunction(() => [...document.fonts].some(f => f.family === "My Custom Font" && f.status === "loaded"))
+    assert.equal(await freshPage.evaluate(() => studio.editor.objects[0]?.fontFamily), "My Custom Font")
+    assert.deepEqual(freshErrors, [])
+    await freshCtx.close()
+    // Firefox itself reports the broken font file
+    errors = errors.filter(e => !e.includes("BrokenFont"))
+    clean()
+})
+
+test("rulers and guides: drag from ruler, snap, undo, reload, not in PNG, drop bad guides, ruler zoom", async () => {
+    await panel("Page")
+    await page.getByLabel("Ruler").check()
+    await page.waitForSelector("#canvas-area.has-ruler")
+    const rulerTopBox = await page.locator("#ruler-top").boundingBox()
+    const rulerLeftBox = await page.locator("#ruler-left").boundingBox()
+    assert.ok(rulerTopBox.height === 20 && rulerLeftBox.width === 20)
+    // Capture ruler canvas pixels at default zoom vs zoomed in
+    const snapRuler = () => run(() => document.getElementById("ruler-top").toDataURL())
+    const rulerBefore = await snapRuler()
+    await run(() => studio.editor.zoomTo(studio.editor.zoom * 2.5))
+    await page.waitForTimeout(80)
+    const rulerAfter = await snapRuler()
+    assert.notEqual(rulerBefore, rulerAfter, "ruler redraws with fitting numbers after zoom")
+    await run(() => studio.editor.fit())
+    await page.waitForTimeout(80)
+    // Drag a vertical guide from the left ruler to x = 400
+    const targetScreen = await at(400, 400)
+    const leftStart = [rulerLeftBox.x + 10, rulerLeftBox.y + 120]
+    await page.mouse.move(...leftStart)
+    await page.mouse.down()
+    await page.mouse.move(targetScreen[0], targetScreen[1], { steps: 6 })
+    await page.mouse.up()
+    await settle()
+    const guidesX = await run(() => studio.editor.page.guides?.x ?? [])
+    assert.equal(guidesX.length, 1)
+    near([guidesX[0]], [400])
+    // Add a guide with number field + button
+    await page.getByLabel("Horizontal guide (px)").fill("300")
+    await page.getByRole("button", { name: "Add horizontal guide" }).click()
+    await settle()
+    assert.deepEqual(await run(() => studio.editor.page.guides?.y), [300])
+    // Guide is NOT in PNG export
+    const pngBluePixels = await run(() => {
+        const d = studio.editor.render().getContext("2d").getImageData(0, 0, 1080, 1080).data
+        let n = 0
+        for (let i = 0; i < d.length; i += 4) if (d[i] === 0 && d[i + 1] === 148 && d[i + 2] === 198) n++
+        return n
+    })
+    assert.equal(pngBluePixels, 0)
+    // Object snaps to the guide
+    await rect(100, 100, 100, 100, "#ff0000")
+    await use("select")
+    await run(() => { studio.editor.snapping = true })
+    await drag([[150, 150], [452, 352]])
+    const snapped = await objects()
+    assert.ok(Math.abs(snapped[0].left - 400) <= 1 && Math.abs(snapped[0].top - 300) <= 1, `${snapped[0].left} ${snapped[0].top}`)
+    // Survives reload
+    await page.waitForTimeout(1100)
+    await page.reload()
+    await page.waitForSelector("html[data-ready]")
+    const reloadedGuides = await run(() => studio.editor.page.guides)
+    assert.equal(reloadedGuides.x.length, 1)
+    assert.deepEqual(reloadedGuides.y, [300])
+    // Undo removes the last guide action cleanly
+    await run(async () => {
+        studio.editor.addGuide("y", 500)
+        await studio.editor.step(-1)
+    })
+    assert.deepEqual(await run(() => studio.editor.page.guides.y), [300])
+    // Wrong guides in a file are dropped and capped at 50
+    const cleaned = await run(async () => {
+        const p = await studio.editor.project()
+        const many = Array.from({ length: 60 }, (_, i) => i * 10)
+        p.page.guides = { x: [-5, 99999, NaN, Infinity, "bad", ...many], y: [-1, 2500] }
+        await studio.editor.open(p)
+        return studio.editor.page.guides
+    })
+    assert.equal(cleaned.x.length, 50)
+    assert.equal(cleaned.x[0], 0)
+    assert.deepEqual(cleaned.y, [])
+    clean()
+})

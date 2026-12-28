@@ -1,6 +1,6 @@
 // Buttons, panels and the bar of the selected object.
-import { FabricImage, Group, IText, Path, Shadow } from "fabric"
-import { FONTS, SYSTEM_FONTS } from "./fonts.ts"
+import { FabricImage, Group, IText, Path, Point, Shadow } from "fabric"
+import { FONTS, SYSTEM_FONTS, addOwnFont, importOwnFonts, loadStoredFonts, ownFontNames, primaryFont, removeOwnFont } from "./fonts.ts"
 import { language, setLanguage, t } from "./i18n.ts"
 import { DIRECTIONS, firstColor, gradientOf, GRADIENTS, shapeGradient } from "./gradient.ts"
 import { icon } from "./icons.ts"
@@ -10,7 +10,7 @@ import { deleteDesign, lastDesign, listDesigns, loadDesign, loadMade, saveDesign
 import { AI_MODELS, askDesign } from "./ai.ts"
 import { DESIGNS, RATIOS, ratioSize, SIZES } from "./templates.ts"
 import { BLENDS, FRAMES, isClosedShape, LOOKS, newId, safeBlend } from "./editor.ts"
-import type { LookId } from "./editor.ts"
+import type { Editor, LookId } from "./editor.ts"
 import { dataURL, encode } from "./pictures.ts"
 import { makePDF, pointsOf } from "./pdf.ts"
 import type { PDFPage } from "./pdf.ts"
@@ -18,7 +18,6 @@ import { makeZip } from "./zip.ts"
 import { BRUSHES, rgba } from "./tools.ts"
 import type { FabricObject, GroupProps, PathProps } from "fabric"
 import type { Background, Blend, Card, Design, Direction, Made, ObjectData, Page, Project, Row, State, Step, TextRow, ToolName, XY } from "./types.ts"
-import type { Editor } from "./editor.ts"
 import type { Tools } from "./tools.ts"
 
 type Child = Node | string | number | boolean | null | undefined | Child[]
@@ -98,6 +97,8 @@ export function startUI(editor: Editor, tools: Tools): void {
     let designId = newId() // where this design is kept in My designs
     let untouched: Step | null = null // the first step of a ready design: only looking at it does not keep it
     let mine: Card[] = [], asked: string | null = null // the list, and the design whose Delete was pressed once
+    let askedFont: string | null = null // the own font whose Delete was pressed once
+    let guideDrag: { axis: "x" | "y"; index: number; moved: boolean; existed: boolean } | null = null
     const pageThumbs = new WeakMap<State, string>()
     let pageThumbTask: Promise<void> | null = null, pageThumbAgain = false, pagesShown = false
     let photoTarget: FabricObject | null = null // closed shape waiting for a photo from the file picker
@@ -215,7 +216,7 @@ export function startUI(editor: Editor, tools: Tools): void {
 
     // Fonts must be ready before text is measured, or its box gets the wrong size.
     async function fontReady(family: string, sample = "Aığş") {
-        const name = family.split(",")[0].replaceAll("'", "").replaceAll('"', "")
+        const name = primaryFont(family)
         await Promise.all([400, 700].map(w => document.fonts.load(`${w} 40px "${name}"`, sample).catch(() => {})))
     }
 
@@ -341,6 +342,7 @@ export function startUI(editor: Editor, tools: Tools): void {
         const hadObjects = editor.objects.length > 0, kept = keep ? keepDesign() : Promise.resolve()
         editor.canvas.remove(...editor.objects)
         Object.assign(editor.page, { width, height, background })
+        delete editor.page.guides
         editor.pages = []
         editor.pageIndex = 0
         for (const row of items) editor.add(designObject(row), { select: false, commit: false })
@@ -476,6 +478,7 @@ export function startUI(editor: Editor, tools: Tools): void {
         editor.canvas.workspaceColor = theme === "dark" ? "#101413" : "#eef1f0"
         editor.canvas.requestRenderAll()
         drawTop()
+        drawRulers()
     }
 
     // ---- download ----
@@ -642,9 +645,21 @@ export function startUI(editor: Editor, tools: Tools): void {
     async function openData(project: Project | undefined, id = newId()) {
         const mine = ++generation
         const families = new Set<string>()
-        const visit = (o: ObjectData) => { if (o?.fontFamily) families.add(o.fontFamily); o?.objects?.forEach?.(visit) }
+        const walkStyles = (node: unknown) => {
+            if (!node || typeof node !== "object") return
+            const rec = node as Record<string, unknown>
+            if (typeof rec.fontFamily === "string") families.add(rec.fontFamily)
+            if (rec.style && typeof rec.style === "object") walkStyles(rec.style)
+            for (const v of Object.values(rec)) if (v && typeof v === "object") walkStyles(v)
+        }
+        const visit = (o: ObjectData) => {
+            if (typeof o?.fontFamily === "string") families.add(o.fontFamily)
+            if (o?.styles) walkStyles(o.styles)
+            if (Array.isArray(o?.objects)) o.objects.forEach(visit)
+        }
         project?.objects?.forEach?.(visit)
         if (Array.isArray(project?.more)) project.more.forEach(p => p?.objects?.forEach?.(visit))
+        if (project?.fonts) await importOwnFonts(project.fonts, families)
         await Promise.all([...families].map(f => fontReady(String(f))))
         if (mine !== generation) return
         if (tools.crop) tools.cancelCrop()
@@ -653,6 +668,8 @@ export function startUI(editor: Editor, tools: Tools): void {
         designId = id
         untouched = null
         drawTop()
+        if (state.panel === "text") drawPanel()
+        drawRulers()
     }
 
     // ---- My designs: every design is kept on this device by itself ----
@@ -674,7 +691,7 @@ export function startUI(editor: Editor, tools: Tools): void {
         const changed = editor.history[editor.cursor] !== untouched || editor.timer || (editor.active as IText | undefined)?.isEditing || editor.title
         const hasContent = editor.objects.length > 0 || editor.pages.length > 1 || editor.pages.some(p => p.objects.length > 0)
         if (!mine.some(card => card.id === id) && (!hasContent || !changed)) return false
-        const project = editor.project()
+        const project = editor.project({ includeFonts: false })
         const { width, height } = editor.pages[0]?.page ?? editor.page
         const pageCount = editor.pages.length
         const thumbScale = 300 / Math.max(width, height)
@@ -746,6 +763,7 @@ export function startUI(editor: Editor, tools: Tools): void {
         if (id === "shapes" && state.drawShapes) tools.use("shape")
         state.panel = id
         asked = null
+        askedFont = null
         if (id === "mine") keepDesign().catch(() => {})
         if (id === "draw" && tools.name === "select") tools.use("draw")
         drawRail()
@@ -770,17 +788,31 @@ export function startUI(editor: Editor, tools: Tools): void {
             h("h2", {}, t("pageShape")), ...ratioPart((w, ht) => newPage(w, ht)),
             h("h2", {}, t("customSize")), sizeForm(t("create"), newPage)
         ],
-        text: () => [
-            ...([["heading", "addHeading", 26, 700], ["subheading", "addSubheading", 19, 700], ["body", "addBody", 14, 400]] as [string, string, number, number][]).map(([kind, label, size, weight]) =>
-                h("button", { class: "bigtext", type: "button", style: `font-size:${size}px;font-weight:${weight}`, onclick: () => addText(kind) }, t(label))),
-            h("p", { class: "hint" }, t("textHint")),
-            h("h2", {}, t("textStyles")),
-            ...FONTS.map(([f, bold]) => h("button", { class: "bigtext", type: "button", style: `font-family:"${f}";font-size:22px;font-weight:${bold ? 700 : 400}`, onclick: async () => {
-                await fontReady(f)
-                tools.use("select")
-                editor.add(editor.centre(editor.text(f, { fontFamily: f, fontWeight: bold ? 700 : 400, fontSize: Math.round(editor.page.width * .09), width: editor.page.width * .8 })))
-            } }, f))
-        ],
+        text: () => {
+            const own = ownFontNames()
+            return [
+                ...([["heading", "addHeading", 26, 700], ["subheading", "addSubheading", 19, 700], ["body", "addBody", 14, 400]] as [string, string, number, number][]).map(([kind, label, size, weight]) =>
+                    h("button", { class: "bigtext", type: "button", style: `font-size:${size}px;font-weight:${weight}`, onclick: () => addText(kind) }, t(label))),
+                h("button", { class: "plain wide", type: "button", onclick: () => $("fonts")!.click() }, svg("upload"), t("addOwnFont")),
+                h("p", { class: "hint" }, t("textHint")),
+                own.length > 0 && h("h2", {}, t("myFonts")),
+                ...own.map(f => h("div", { class: "font-row" },
+                    h("button", { class: "bigtext", type: "button", style: `font-family:"${f}";font-size:20px`, onclick: async () => {
+                        await fontReady(f)
+                        tools.use("select")
+                        editor.add(editor.centre(editor.text(f, { fontFamily: f, fontWeight: 400, fontSize: Math.round(editor.page.width * .09), width: editor.page.width * .8 })))
+                    } }, f),
+                    askedFont === f
+                        ? h("button", { class: "sure", type: "button", onclick: async () => { askedFont = null; await removeOwnFont(f); drawPanel(); drawBar() } }, t("sureDelete"))
+                        : button("x", t("remove"), () => { askedFont = f; drawPanel() }))),
+                h("h2", {}, t("textStyles")),
+                ...FONTS.map(([f, bold]) => h("button", { class: "bigtext", type: "button", style: `font-family:"${f}";font-size:22px;font-weight:${bold ? 700 : 400}`, onclick: async () => {
+                    await fontReady(f)
+                    tools.use("select")
+                    editor.add(editor.centre(editor.text(f, { fontFamily: f, fontWeight: bold ? 700 : 400, fontSize: Math.round(editor.page.width * .09), width: editor.page.width * .8 })))
+                } }, f))
+            ]
+        },
         photos: () => [
             h("button", { class: "main wide", type: "button", onclick: () => { photoTarget = null; $("photos")!.click() } }, svg("plus"), t("choosePhoto")),
             h("p", { class: "hint" }, t("photoHint")),
@@ -864,7 +896,10 @@ export function startUI(editor: Editor, tools: Tools): void {
             palette(c => { editor.setPage({ background: c }); drawPanel() }, () => hexOf(editor.page.background)),
             h("h2", {}, t("gradient")), gradientPart(() => editor.page.background, spec => { editor.setPage({ background: spec }); drawPanel() }),
             h("h2", {}, t("helpers")),
-            check(t("grid"), editor.page.grid, v => editor.setPage({ grid: v })), check(t("snap"), editor.snapping, v => { editor.snapping = v })
+            check(t("grid"), editor.page.grid, v => editor.setPage({ grid: v })),
+            check(t("snap"), editor.snapping, v => { editor.snapping = v }),
+            check(t("ruler"), editor.showRuler, v => editor.setRuler(v)),
+            guideControls()
         ]
     }
 
@@ -1037,19 +1072,28 @@ export function startUI(editor: Editor, tools: Tools): void {
         const parts: Child[] = [], many = editor.selected.length > 1
         const pop = (key: string, name: string, label: string, content: () => Child) => { const b: HTMLButtonElement = button(name, label, () => openPopup(b, key, ...[content()].flat()), { text: true, "aria-expanded": "false" }); return b }
         if (o instanceof IText) {
-            const fonts = [...FONTS.map(f => f[0]), ...SYSTEM_FONTS]
-            const now = o.fontFamily.split(",")[0].replaceAll("'", "")
-            if (!fonts.includes(now)) fonts.unshift(now)
+            const own = ownFontNames()
+            const builtin = [...FONTS.map(f => f[0]), ...SYSTEM_FONTS]
+            const now = primaryFont(o.fontFamily)
+            const unknown = !own.includes(now) && !builtin.includes(now)
             const toggle = (name: string, label: string, prop: "fontWeight" | "fontStyle" | "underline" | "linethrough", on: string | number | boolean, off: string | number | boolean) => button(name, label, () => { editor.update({ [prop]: o[prop] === on ? off : on }); drawBar() }, { "aria-pressed": String(o[prop] === on) })
             const lines = o.text.split("\n").filter(l => l.trim().length > 0)
             const isList = lines.length > 0 && lines.every(l => l.startsWith("• "))
             parts.push(
-                h("select", { "aria-label": t("font"), title: t("font"), onchange: async e => { const f = (e.target as HTMLSelectElement).value; await fontReady(f); editor.update({ fontFamily: f }) } }, fonts.map(f => h("option", { value: f, selected: f === now, style: `font-family:"${f}"` }, f))),
+                h("select", { "aria-label": t("font"), title: t("font"), onchange: async e => { const f = (e.target as HTMLSelectElement).value; await fontReady(f); editor.update({ fontFamily: f }) } },
+                    unknown && h("option", { value: now, selected: true, style: `font-family:"${now}"` }, now),
+                    own.length > 0 && h("optgroup", { label: t("myFonts") }, own.map(f => h("option", { value: f, selected: f === now, style: `font-family:"${f}"` }, f))),
+                    builtin.map(f => h("option", { value: f, selected: f === now, style: `font-family:"${f}"` }, f))),
                 h("input", { type: "number", min: 4, max: 2000, value: Math.round(o.fontSize), "aria-label": t("fontSize"), title: t("fontSize"), oninput: e => { const v = Number((e.target as HTMLInputElement).value); if (v >= 4) editor.update({ fontSize: Math.min(2000, v) }) } }),
                 colorInput(t("color"), o.fill, c => editor.update({ fill: c })),
                 toggle("bold", t("bold"), "fontWeight", 700, 400), toggle("italic", t("italic"), "fontStyle", "italic", "normal"), toggle("underline", t("underline"), "underline", true, false), toggle("strikethrough", t("strikethrough"), "linethrough", true, false),
                 button("list", t("list"), () => { editor.toggleList(); drawBar() }, { "aria-pressed": String(isList) }),
                 ...[["left", "text-align-start", "alignLeft"], ["center", "text-align-center", "alignCenter"], ["right", "text-align-end", "alignRight"]].map(([v, name, label]) => button(name, t(label), () => { editor.update({ textAlign: v }); drawBar() }, { "aria-pressed": String(o.textAlign === v) })),
+                pop("curve", "spline", t("textCurve"), () => {
+                    const s = slider(t("textCurve"), o.curve ?? 0, -100, 100, 1, v => editor.setCurve(v))
+                    const input = s.querySelector("input")!, out = s.querySelector("output")!
+                    return [s, h("button", { class: "plain wide", type: "button", style: "margin-top:8px", onclick: () => { editor.setCurve(0); input.value = "0"; out.textContent = "0" } }, t("straight"))]
+                }),
                 pop("spacing", "sliders-horizontal", t("spacing"), () => [
                     slider(t("letterSpacing"), o.charSpacing, -100, 800, 10, v => editor.update({ charSpacing: v })), slider(t("lineSpacing"), o.lineHeight, .6, 2.5, .05, v => editor.update({ lineHeight: v })), ...outlinePart(o)]))
         } else if (o instanceof FabricImage) {
@@ -1299,6 +1343,230 @@ export function startUI(editor: Editor, tools: Tools): void {
             else addPhotos(files, at)
         }
     })
+    function guideControls() {
+        const hasGuides = Boolean(editor.page.guides && (editor.page.guides.x.length || editor.page.guides.y.length))
+        const row = (axis: "x" | "y", labelKey: string, addKey: string) => {
+            const max = axis === "x" ? editor.page.width : editor.page.height
+            const input = h("input", { type: "number", min: 0, max, value: Math.round(max / 2), "aria-label": t(labelKey) })
+            const add = () => {
+                const value = Number(input.value)
+                if (!Number.isFinite(value) || value < 0 || value > max) return
+                editor.addGuide(axis, value)
+                drawPanel()
+            }
+            return h("div", { class: "guide-row" },
+                h("span", {}, t(labelKey)),
+                input,
+                button("plus", t(addKey), add))
+        }
+        return h("div", {},
+            row("x", "verticalGuide", "addVerticalGuide"),
+            row("y", "horizontalGuide", "addHorizontalGuide"),
+            h("button", { class: "plain wide", type: "button", style: "margin-top:6px", disabled: !hasGuides, onclick: () => { editor.clearGuides(); drawPanel() } }, t("removeGuides")))
+    }
+
+    // ---- rulers and dragging guides ----
+    const rulerStep = (zoom: number): number => {
+        const raw = 50 / Math.max(zoom, 0.001)
+        const pow = 10 ** Math.floor(Math.log10(raw))
+        const norm = raw / pow
+        if (norm <= 1) return pow
+        if (norm <= 2) return 2 * pow
+        if (norm <= 5) return 5 * pow
+        return 10 * pow
+    }
+
+    function drawRulers() {
+        if (!editor.showRuler) return
+        const topEl = $("ruler-top") as HTMLCanvasElement | null
+        const leftEl = $("ruler-left") as HTMLCanvasElement | null
+        if (!topEl || !leftEl) return
+        const dpr = window.devicePixelRatio || 1
+        const styles = getComputedStyle(document.documentElement)
+        const bg = styles.getPropertyValue("--paper").trim() || "#ffffff"
+        const line = styles.getPropertyValue("--line").trim() || "#d8dfdc"
+        const ink = styles.getPropertyValue("--soft").trim() || "#5b6a64"
+        const v = editor.canvas.viewportTransform
+        const step = rulerStep(v[0])
+        const minor = step / 2
+
+        const tw = Math.max(1, topEl.clientWidth), th = 20
+        if (topEl.width !== Math.round(tw * dpr) || topEl.height !== Math.round(th * dpr)) {
+            topEl.width = Math.round(tw * dpr)
+            topEl.height = Math.round(th * dpr)
+        }
+        const tg = topEl.getContext("2d")!
+        tg.setTransform(dpr, 0, 0, dpr, 0, 0)
+        tg.fillStyle = bg; tg.fillRect(0, 0, tw, th)
+        tg.font = "10px Inter, system-ui, sans-serif"
+        tg.textBaseline = "top"
+        const xStart = Math.floor(((0 - v[4]) / v[0]) / minor) * minor
+        const xEnd = ((tw - v[4]) / v[0]) + minor
+        tg.strokeStyle = line; tg.fillStyle = ink; tg.lineWidth = 1
+        tg.beginPath()
+        for (let p = xStart; p <= xEnd; p += minor) {
+            const sx = Math.round(p * v[0] + v[4]) + 0.5
+            if (sx < 0 || sx > tw) continue
+            const major = Math.abs(p / step - Math.round(p / step)) < 1e-4
+            tg.moveTo(sx, major ? 10 : 15); tg.lineTo(sx, th)
+            if (major) tg.fillText(String(Math.round(p)), sx + 3, 2)
+        }
+        tg.stroke()
+
+        const lw = 20, lh = Math.max(1, leftEl.clientHeight)
+        if (leftEl.width !== Math.round(lw * dpr) || leftEl.height !== Math.round(lh * dpr)) {
+            leftEl.width = Math.round(lw * dpr)
+            leftEl.height = Math.round(lh * dpr)
+        }
+        const lg = leftEl.getContext("2d")!
+        lg.setTransform(dpr, 0, 0, dpr, 0, 0)
+        lg.fillStyle = bg; lg.fillRect(0, 0, lw, lh)
+        lg.font = "10px Inter, system-ui, sans-serif"
+        lg.textBaseline = "top"
+        const yStart = Math.floor(((0 - v[5]) / v[3]) / minor) * minor
+        const yEnd = ((lh - v[5]) / v[3]) + minor
+        lg.strokeStyle = line; lg.fillStyle = ink; lg.lineWidth = 1
+        lg.beginPath()
+        for (let p = yStart; p <= yEnd; p += minor) {
+            const sy = Math.round(p * v[3] + v[5]) + 0.5
+            if (sy < 0 || sy > lh) continue
+            const major = Math.abs(p / step - Math.round(p / step)) < 1e-4
+            lg.moveTo(major ? 10 : 15, sy); lg.lineTo(lw, sy)
+            if (major) {
+                lg.save()
+                lg.translate(2, sy - 3)
+                lg.rotate(-Math.PI / 2)
+                lg.fillText(String(Math.round(p)), 0, 0)
+                lg.restore()
+            }
+        }
+        lg.stroke()
+    }
+
+    function syncRulerVisibility() {
+        const on = editor.showRuler
+        $("canvas-area")!.classList.toggle("has-ruler", on)
+        $("ruler-corner")!.hidden = !on
+        $("ruler-top")!.hidden = !on
+        $("ruler-left")!.hidden = !on
+        editor.resize()
+        drawRulers()
+    }
+
+    function nearSelectedHandle(e: PointerEvent | MouseEvent, sx: number, sy: number): boolean {
+        const active = editor.active
+        if (!active || !active.hasControls) return false
+        const touch = e instanceof PointerEvent && e.pointerType === "touch"
+        const reach = (touch ? active.touchCornerSize : active.cornerSize) / 2 + 4
+        const coords = active.oCoords
+        if (!coords) return false
+        for (const [key, pt] of Object.entries(coords)) {
+            if (!active.isControlVisible(key)) continue
+            if (Math.hypot(pt.x - sx, pt.y - sy) <= reach) return true
+        }
+        return false
+    }
+
+    function guideHit(e: PointerEvent | MouseEvent): { axis: "x" | "y"; index: number } | null {
+        const guides = editor.page.guides
+        if (!guides || !editor.showRuler || tools.name !== "select" || tools.crop || tools.handPan) return null
+        const rect = $("holder")!.getBoundingClientRect()
+        const sx = e.clientX - rect.left, sy = e.clientY - rect.top
+        if (sx < 0 || sy < 0 || sx > rect.width || sy > rect.height) return null
+        if (nearSelectedHandle(e, sx, sy)) return null
+        const v = editor.canvas.viewportTransform
+        let best: { axis: "x" | "y"; index: number; dist: number } | null = null
+        for (let index = 0; index < guides.x.length; index++) {
+            const dist = Math.abs(sx - (guides.x[index] * v[0] + v[4]))
+            if (dist <= 5 && (!best || dist < best.dist)) best = { axis: "x", index, dist }
+        }
+        for (let index = 0; index < guides.y.length; index++) {
+            const dist = Math.abs(sy - (guides.y[index] * v[3] + v[5]))
+            if (dist <= 5 && (!best || dist < best.dist)) best = { axis: "y", index, dist }
+        }
+        return best ? { axis: best.axis, index: best.index } : null
+    }
+
+    function startRulerDrag(axis: "x" | "y", e: PointerEvent) {
+        if (e.button !== 0 || !editor.showRuler) return
+        e.preventDefault()
+        guideDrag = { axis, index: -1, moved: false, existed: false }
+    }
+
+    $("ruler-top")!.addEventListener("pointerdown", e => startRulerDrag("y", e))
+    $("ruler-left")!.addEventListener("pointerdown", e => startRulerDrag("x", e))
+    $("holder")!.addEventListener("pointerdown", e => {
+        if (e.button !== 0 || tools.pinched) return
+        const hit = guideHit(e)
+        if (!hit) return
+        e.preventDefault()
+        e.stopPropagation()
+        guideDrag = { ...hit, moved: false, existed: true }
+    }, { capture: true })
+    $("holder")!.addEventListener("dblclick", e => {
+        const hit = guideHit(e)
+        if (!hit) return
+        e.preventDefault()
+        e.stopPropagation()
+        editor.removeGuide(hit.axis, hit.index)
+        if (state.panel === "page") drawPanel()
+    }, { capture: true })
+    $("holder")!.addEventListener("pointermove", e => {
+        if (guideDrag || !editor.showRuler || tools.name !== "select" || tools.crop || tools.handPan) return
+        const hit = guideHit(e)
+        if (hit) editor.canvas.setCursor(hit.axis === "x" ? "col-resize" : "row-resize")
+    })
+    addEventListener("pointermove", e => {
+        if (!guideDrag) return
+        const rect = $("holder")!.getBoundingClientRect()
+        const v = editor.canvas.viewportTransform
+        const inside = guideDrag.axis === "x" ? e.clientX >= rect.left : e.clientY >= rect.top
+        if (!inside) {
+            if (guideDrag.index >= 0) {
+                editor.removeGuide(guideDrag.axis, guideDrag.index, false)
+                guideDrag.index = -1
+                guideDrag.moved = true
+            }
+            return
+        }
+        const pos = guideDrag.axis === "x" ? (e.clientX - rect.left - v[4]) / v[0] : (e.clientY - rect.top - v[5]) / v[3]
+        const max = guideDrag.axis === "x" ? editor.page.width : editor.page.height
+        if (guideDrag.index < 0) {
+            if (pos >= 0 && pos <= max) {
+                guideDrag.index = editor.addGuide(guideDrag.axis, pos, false)
+                guideDrag.moved = true
+            }
+        } else {
+            editor.moveGuide(guideDrag.axis, guideDrag.index, pos)
+            guideDrag.moved = true
+        }
+    })
+    const finishGuideDrag = () => {
+        if (!guideDrag) return
+        const { moved, existed, index } = guideDrag
+        guideDrag = null
+        if (moved || (!existed && index >= 0)) {
+            editor.commit()
+            if (state.panel === "page") drawPanel()
+        }
+    }
+    addEventListener("pointerup", finishGuideDrag)
+    addEventListener("pointercancel", finishGuideDrag)
+
+    $("fonts")!.addEventListener("change", async e => {
+        const file = (e.target as HTMLInputElement).files?.[0]
+        ;(e.target as HTMLInputElement).value = ""
+        if (!file) return
+        const result = await addOwnFont(file)
+        if ("error" in result) {
+            const keys = { type: "fontWrongType", size: "fontTooBig", limit: "fontLimit", load: "fontFailed" } as const
+            toast(t(keys[result.error]))
+            return
+        }
+        if (state.panel === "text") drawPanel()
+        drawBar()
+    })
+
     $("photos")!.addEventListener("change", e => {
         const files = [...(e.target as HTMLInputElement).files!]
         ;(e.target as HTMLInputElement).value = ""
@@ -1311,7 +1579,7 @@ export function startUI(editor: Editor, tools: Tools): void {
     $("project")!.addEventListener("change", e => { if ((e.target as HTMLInputElement).files![0]) openProject((e.target as HTMLInputElement).files![0]); (e.target as HTMLInputElement).value = "" })
     addEventListener("pointerdown", e => { if (popup && !popup.box.contains(e.target as Node) && !popup.anchor.contains(e.target as Node)) closePopup() }, true)
     $("holder")!.addEventListener("contextmenu", e => e.preventDefault())
-    new ResizeObserver(() => editor.resize()).observe($("holder")!)
+    new ResizeObserver(() => { editor.resize(); drawRulers() }).observe($("holder")!)
 
     // ---- reacting to the editor ----
     editor.addEventListener("selection", () => { drawBar(); refreshLayers() })
@@ -1319,11 +1587,12 @@ export function startUI(editor: Editor, tools: Tools): void {
     editor.addEventListener("change", e => {
         history()
         saveSoon()
-        if ((e as CustomEvent<{ restored?: boolean }>).detail?.restored) { closePopup(); drawBar(); if (state.panel === "page") drawPanel() }
+        if ((e as CustomEvent<{ restored?: boolean }>).detail?.restored) { closePopup(); drawBar(); drawRulers(); if (state.panel === "page") drawPanel() }
         else refreshPageThumbs()
     })
-    editor.addEventListener("pages", drawPages)
-    editor.addEventListener("view", () => { if (live.zoom) live.zoom.textContent = Math.round(editor.zoom * 100) + "%" })
+    editor.addEventListener("pages", () => { drawPages(); drawRulers() })
+    editor.addEventListener("view", () => { if (live.zoom) live.zoom.textContent = Math.round(editor.zoom * 100) + "%"; drawRulers() })
+    editor.addEventListener("ruler", syncRulerVisibility)
     editor.addEventListener("tool", () => { closePopup(); drawBar(); drawView(); if (["draw", "shapes"].includes(state.panel!)) drawPanel() })
     editor.addEventListener("options", () => { if (["draw", "shapes"].includes(state.panel!)) drawPanel() })
     editor.addEventListener("crop", () => { closePopup(); drawBar() })
@@ -1342,7 +1611,8 @@ export function startUI(editor: Editor, tools: Tools): void {
     setTheme(theme === "dark" ? "dark" : "light")
     drawBar()
     addEventListener("visibilitychange", () => { if (document.hidden && saving) keepDesign().catch(() => {}) })
-    listDesigns().then(list => { mine = [...mine, ...list.filter(card => !mine.some(m => m.id === card.id))]; refreshMine() }).catch(() => {})
+    loadStoredFonts().catch(() => {})
+        .then(() => { if (state.panel === "text") drawPanel(); return listDesigns() }).then(list => { mine = [...mine, ...list.filter(card => !mine.some(m => m.id === card.id))]; refreshMine() }).catch(() => {})
         .then(lastDesign).then(async ({ id, project }) => {
             if ((project?.objects?.length || (Array.isArray(project?.more) && project.more.length > 0)) && !editor.objects.length) { await openData(project, id ?? newId()); toast(t("restored")) }
         }).catch(() => {}).finally(() => { document.documentElement.dataset.ready = "true" })

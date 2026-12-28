@@ -51,3 +51,31 @@ export async function lastDesign(): Promise<{ id: string | null; project: Projec
 // Designs made with AI, newest first
 export const saveMade = (list: Made[]): Promise<IDBValidKey> => run("readwrite", store => store.put(list, "ai"))
 export const loadMade = (): Promise<Made[] | undefined> => run<Made[] | undefined>("readonly", store => store.get("ai"))
+
+// User-added fonts stored under "font:NAME" as raw ArrayBuffers.
+export const saveFont = (name: string, data: ArrayBuffer): Promise<IDBValidKey> =>
+    inTurn(() => run("readwrite", store => store.put(data, "font:" + name)))
+export const deleteFont = (name: string): Promise<void> =>
+    inTurn(() => run("readwrite", store => store.delete("font:" + name)))
+export async function listFonts(): Promise<{ name: string; data: ArrayBuffer }[]> {
+    const db = await database()
+    try {
+        return await new Promise<{ name: string; data: ArrayBuffer }[]>((resolve, reject) => {
+            const transaction = db.transaction("designs", "readonly")
+            const request = transaction.objectStore("designs").openCursor(IDBKeyRange.bound("font:", "font:\uffff"))
+            const out: { name: string; data: ArrayBuffer }[] = []
+            request.onsuccess = () => {
+                const cursor = request.result
+                if (!cursor) return
+                if (typeof cursor.key === "string" && cursor.value instanceof ArrayBuffer) {
+                    out.push({ name: cursor.key.slice(5), data: cursor.value })
+                }
+                cursor.continue()
+            }
+            transaction.oncomplete = () => resolve(out)
+            transaction.onerror = transaction.onabort = () => reject(transaction.error)
+        })
+    } finally {
+        db.close()
+    }
+}

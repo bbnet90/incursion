@@ -5,7 +5,8 @@ export type Direction = "down" | "right" | "down-right" | "up-right"
 export interface Blend { from: string; to: string; direction: Direction }
 export type Background = string | Blend | null
 
-export interface Page { width: number; height: number; background: Background; grid: boolean }
+export interface PageGuides { x: number[]; y: number[] }
+export interface Page { width: number; height: number; background: Background; grid: boolean; guides?: PageGuides }
 export interface XY { x: number; y: number }
 export interface Box extends XY { w: number; h: number }
 
@@ -13,7 +14,7 @@ export interface Box extends XY { w: number; h: number }
 export interface ObjectData { type?: string; assetId?: string; src?: string; fontFamily?: string; objects?: ObjectData[]; [key: string]: unknown }
 export interface State { page: Page; objects: ObjectData[] }
 export interface Step { pages: State[]; index: number }
-export interface Project extends State { app: string; format: number; title: string; assets: Record<string, string>; more?: State[] }
+export interface Project extends State { app: string; format: number; title: string; assets: Record<string, string>; fonts?: Record<string, string>; more?: State[] }
 
 /** One line of a ready design or of an AI design. */
 export interface TextRow { type: "text"; content: string; x: number; y: number; width: number; h?: number; size?: number; fill: string; font: string; align?: string; bold?: boolean; line?: number }
@@ -45,5 +46,7 @@ declare module "fabric" {
         radius?: number
         frame?: string
         look?: string
+        curve?: number
+        boxWidth?: number
     }
 }

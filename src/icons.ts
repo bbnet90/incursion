@@ -83,6 +83,9 @@ import i_align_end_horizontal from "lucide-static/icons/align-end-horizontal.svg
 import i_pentagon from "lucide-static/icons/pentagon.svg"
 import i_clipboard from "lucide-static/icons/clipboard.svg"
 import i_sparkles from "lucide-static/icons/sparkles.svg"
+import i_spline from "lucide-static/icons/spline.svg"
+import i_ruler from "lucide-static/icons/ruler.svg"
+import i_upload from "lucide-static/icons/upload.svg"
 
 // Lucide icons, ISC licence.
 const ICONS: Record<string, string> = {
@@ -171,6 +174,9 @@ const ICONS: Record<string, string> = {
     "pentagon": i_pentagon,
     "clipboard": i_clipboard,
     "sparkles": i_sparkles,
+    "spline": i_spline,
+    "ruler": i_ruler,
+    "upload": i_upload,
 }
 
 export const icon = (name: string): string => ICONS[name].replace(/<!--.*?-->/s, "").replace("<svg", '<svg aria-hidden="true"')

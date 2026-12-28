@@ -1,10 +1,11 @@
 // The page and its objects. No panels or buttons here: ui.js listens to events.
 import {
-    ActiveSelection, Canvas, FabricImage, FabricObject, Group, IText, Path, Point, StaticCanvas, Textbox, filters, util
+    ActiveSelection, Canvas, FabricImage, FabricObject, Group, IText, Path, Point, StaticCanvas, Textbox, classRegistry, filters, util
 } from "fabric"
-import type { ImageProps, TextStyle, TextStyleDeclaration, TMat2D, TMatColorMatrix } from "fabric"
-import type { Background, ObjectData, Page, Project, State, Step, XY } from "./types.ts"
+import type { ImageProps, TSVGReviver, TextStyle, TextStyleDeclaration, TMat2D, TMatColorMatrix } from "fabric"
+import type { Background, ObjectData, Page, PageGuides, Project, State, Step, XY } from "./types.ts"
 import type { Guide, Rect } from "./snap.ts"
+import { exportOwnFonts, importOwnFonts } from "./fonts.ts"
 import { pageSVG, paintPage, safeBackground } from "./gradient.ts"
 import { Photo, dataURL, encode, setPhotoLookup } from "./pictures.ts"
 import { SHAPES, shapePath } from "./shapes.ts"
@@ -31,8 +32,271 @@ Object.assign(FabricObject.ownDefaults, {
 })
 
 // Own fields that must survive saving, undo and copying.
-const EXTRA = ["uid", "name", "kind", "shapeId", "assetId", "userLocked", "radius", "frame", "look"]
+const EXTRA = ["uid", "name", "kind", "shapeId", "assetId", "userLocked", "radius", "frame", "look", "curve", "boxWidth"]
 FabricObject.customProperties = EXTRA
+
+const MAX_GUIDES = 50
+const MAX_ARC = (340 * Math.PI) / 180 // nearly a full circle with a small gap so ends do not collide
+
+export const safeCurve = (v: unknown): number =>
+    typeof v === "number" && Number.isInteger(v) && v >= -100 && v <= 100 ? v : 0
+
+function safeGuides(raw: unknown, width: number, height: number): PageGuides | undefined {
+    if (!raw || typeof raw !== "object") return undefined
+    const rec = raw as { x?: unknown; y?: unknown }
+    const clean = (list: unknown, max: number): number[] => {
+        if (!Array.isArray(list)) return []
+        const out: number[] = []
+        for (const v of list) {
+            if (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > max) continue
+            out.push(v)
+            if (out.length >= MAX_GUIDES) break
+        }
+        return out
+    }
+    const x = clean(rec.x, width), y = clean(rec.y, height)
+    return x.length || y.length ? { x, y } : undefined
+}
+
+function collectFontFamilies(pages: State[]): Set<string> {
+    const families = new Set<string>()
+    const walkStyles = (node: unknown): void => {
+        if (!node || typeof node !== "object") return
+        const rec = node as Record<string, unknown>
+        if (typeof rec.fontFamily === "string") families.add(rec.fontFamily)
+        if (rec.style && typeof rec.style === "object") walkStyles(rec.style)
+        for (const v of Object.values(rec)) {
+            if (v && typeof v === "object") walkStyles(v)
+        }
+    }
+    const visit = (data: ObjectData): void => {
+        if (typeof data?.fontFamily === "string") families.add(data.fontFamily)
+        if (data?.styles) walkStyles(data.styles)
+        if (Array.isArray(data?.objects)) data.objects.forEach(visit)
+    }
+    pages.forEach(p => Array.isArray(p?.objects) && p.objects.forEach(visit))
+    return families
+}
+
+function buildArcPath(curve: number, length: number, fontSize: number): { path: Path; arcLength: number } {
+    const theta = (Math.abs(curve) / 100) * MAX_ARC
+    const minRadius = Math.max(10, fontSize * 0.6)
+    const radius = Math.max(length / theta, minRadius)
+    const arcLength = radius * theta
+    const up = curve > 0
+    // +y is down: top of circle (-PI/2) bends up like a rainbow, bottom (+PI/2) bends down like a smile.
+    const startAngle = up ? -Math.PI / 2 - theta / 2 : Math.PI / 2 + theta / 2
+    const dir = up ? 1 : -1
+    const count = Math.max(1, Math.ceil(theta / (Math.PI / 2)))
+    const step = (theta / count) * dir
+    const k = (4 / 3) * Math.tan(step / 4)
+    let d = `M ${radius * Math.cos(startAngle)} ${radius * Math.sin(startAngle)}`
+    for (let i = 0; i < count; i++) {
+        const a1 = startAngle + i * step
+        const a2 = a1 + step
+        const cos1 = Math.cos(a1), sin1 = Math.sin(a1)
+        const cos2 = Math.cos(a2), sin2 = Math.sin(a2)
+        const x1 = radius * cos1, y1 = radius * sin1
+        const x2 = radius * cos2, y2 = radius * sin2
+        d += ` C ${x1 - k * radius * sin1} ${y1 + k * radius * cos1} ${x2 + k * radius * sin2} ${y2 - k * radius * cos2} ${x2} ${y2}`
+    }
+    const path = new Path(d, { visible: false, fill: null, stroke: null, strokeWidth: 0 })
+    return { path, arcLength }
+}
+
+/** Textbox that supports bending along an invisible circular arc while keeping original lines and width. */
+export class CurvedText extends Textbox {
+    static override type = "Textbox"
+    declare curve?: number
+    declare boxWidth?: number
+    declare _rebuildingArc?: boolean
+
+    constructor(text: string, options?: ConstructorParameters<typeof Textbox>[1]) {
+        super(text, options)
+        this.curve = safeCurve(this.curve)
+    }
+
+    isCurved(): boolean {
+        return Boolean(this.curve && !this.isEditing)
+    }
+
+    // Show line breaks as spaces while curved without modifying this.text.
+    override _splitTextIntoLines(text: string) {
+        if (!this.isCurved()) return super._splitTextIntoLines(text)
+        const flat = text.replace(/\r?\n/g, " ")
+        const graphemes = this.graphemeSplit(flat)
+        return {
+            _unwrappedLines: [graphemes],
+            lines: [flat],
+            graphemeText: graphemes,
+            graphemeLines: [graphemes]
+        }
+    }
+
+    // Map flat curved index back to the real line and character in this.styles.
+    override _getStyleDeclaration(lineIndex: number, charIndex: number): TextStyleDeclaration {
+        if (!this.isCurved()) return super._getStyleDeclaration(lineIndex, charIndex)
+        const lines = this.text.split(/\r?\n/)
+        let pos = charIndex
+        for (let i = 0; i < lines.length; i++) {
+            const len = this.graphemeSplit(lines[i]).length
+            if (pos < len) return this.styles?.[i]?.[pos] ?? {}
+            if (pos === len) return {}
+            pos -= len + 1
+        }
+        return {}
+    }
+
+    override styleHas(property: keyof TextStyleDeclaration, lineIndex: number): boolean {
+        if (!this.isCurved()) return super.styleHas(property, lineIndex)
+        if (!this.styles) return false
+        for (const p1 in this.styles) {
+            for (const p2 in this.styles[p1]) {
+                if (this.styles[p1][p2][property] !== undefined) return true
+            }
+        }
+        return false
+    }
+
+    override isEmptyStyles(lineIndex: number): boolean {
+        if (!this.isCurved()) return super.isEmptyStyles(lineIndex)
+        if (!this.styles) return true
+        for (const p1 in this.styles) {
+            for (const p2 in this.styles[p1]) {
+                for (const p3 in this.styles[p1][p2]) return false
+            }
+        }
+        return true
+    }
+
+    override _removeExtraneousStyles(): void {
+        if (this.isCurved()) return
+        super._removeExtraneousStyles()
+    }
+
+    override initDimensions(): void {
+        if (!this.initialized) return
+        this.curve = safeCurve(this.curve)
+        if (!this.isCurved()) {
+            if (this.path) this.path = undefined
+            super.initDimensions()
+            return
+        }
+        this._styleMap = { 0: { line: 0, offset: 0 } } // one line; Fabric reads this map in many places
+        if (this._rebuildingArc) {
+            this._clearCache()
+            this._splitText()
+            if (this.path) {
+                const pad = Math.max(this.fontSize * 1.2, this.strokeWidth || 0)
+                this.width = Math.max(this.path.width, this.MIN_TEXT_WIDTH) + pad
+                this.height = Math.max(this.path.height, this.fontSize) + pad
+            } else {
+                this.width = this.calcTextWidth() || this.cursorWidth || this.MIN_TEXT_WIDTH
+                this.height = this.calcTextHeight()
+            }
+            return
+        }
+        this._rebuildArc(true)
+    }
+
+    // Not a #private method: Fabric calls initDimensions from its own constructor, before those exist.
+    _rebuildArc(keepCenter: boolean): void {
+        if (this._rebuildingArc) return
+        const curve = safeCurve(this.curve)
+        this.curve = curve
+        if (!curve || this.isEditing) return
+        if (typeof this.boxWidth !== "number" || !Number.isFinite(this.boxWidth) || this.boxWidth <= 0) {
+            this.boxWidth = this.width
+        }
+        const center = keepCenter ? this.getCenterPoint() : null
+        this._rebuildingArc = true
+        try {
+            // Measure straight single-line width before generating the fitted arc.
+            this.path = undefined
+            this._clearCache()
+            this._splitText()
+            const textWidth = this.calcTextWidth()
+            if (textWidth < 1) {
+                this.width = this.MIN_TEXT_WIDTH
+                this.height = this.calcTextHeight()
+                return
+            }
+            const { path, arcLength } = buildArcPath(curve, textWidth, this.fontSize)
+            this.path = path
+            this.pathAlign = "center"
+            this.pathSide = "left"
+            const slack = Math.max(0, arcLength - textWidth)
+            this.pathStartOffset = this.textAlign === "left" ? slack / 2 : this.textAlign === "right" ? -slack / 2 : 0
+            this.setPathInfo()
+            this._clearCache()
+            this._splitText()
+            this.calcTextWidth()
+            const pad = Math.max(this.fontSize * 1.2, this.strokeWidth || 0)
+            this.width = Math.max(path.width, this.MIN_TEXT_WIDTH) + pad
+            this.height = Math.max(path.height, this.fontSize) + pad
+            this.dirty = true
+        } finally {
+            this._rebuildingArc = false
+        }
+        if (center) this.setPositionByOrigin(center, "center", "center")
+        this.setCoords()
+    }
+
+    setCurve(value: number): void {
+        const next = Math.max(-100, Math.min(100, Math.round(Number.isFinite(value) ? value : 0)))
+        const prev = safeCurve(this.curve)
+        if (next === prev) return
+        const center = this.getCenterPoint()
+        if (!prev && next) this.boxWidth = this.width
+        this.curve = next
+        if (next === 0) {
+            this.path = undefined
+            this.pathStartOffset = 0
+            this.width = this.boxWidth ?? this.width
+            this.boxWidth = undefined
+            this.initDimensions()
+        } else {
+            this._rebuildArc(false)
+        }
+        this.setPositionByOrigin(center, "center", "center")
+        this.dirty = true
+        this.setCoords()
+    }
+
+    override enterEditingImpl(): void {
+        const center = this.curve ? this.getCenterPoint() : null
+        if (this.curve) {
+            this.path = undefined
+            if (this.boxWidth) this.width = this.boxWidth
+        }
+        super.enterEditingImpl()
+        if (center) {
+            this.initDimensions()
+            this.setPositionByOrigin(center, "center", "center")
+            this.setCoords()
+            this.canvas?.requestRenderAll()
+        }
+    }
+
+    override exitEditingImpl(): void {
+        const center = this.curve ? this.getCenterPoint() : null
+        super.exitEditingImpl()
+        if (this.curve) {
+            this._rebuildArc(false)
+            if (center) this.setPositionByOrigin(center, "center", "center")
+            this.setCoords()
+            this.canvas?.requestRenderAll()
+        }
+    }
+
+    override toSVG(reviver?: TSVGReviver): string {
+        if (!this.isCurved()) return super.toSVG(reviver)
+        // Fabric's TextSVGExportMixin also emits the hidden helper path; keep only the curved text.
+        const markup = this._createBaseSVGMarkup(this._toSVG(), { reviver, noStyle: true, withShadow: true })
+        return markup.replace(/<text\b/, '<text dominant-baseline="central"')
+    }
+}
+classRegistry.setClass(CurvedText, "Textbox")
 
 export const FRAMES = SHAPES.filter(id => id !== "line" && id !== "curve")
 export const isFrame = (id: unknown): id is string => typeof id === "string" && FRAMES.includes(id)
@@ -81,7 +345,8 @@ const MAX_CANVAS_PIXELS = 40_000_000
 const clampZoom = (zoom: number): number => Math.min(16, Math.max(.03, zoom))
 const copyPage = (page: Page): Page => ({
     ...page,
-    background: page.background && typeof page.background === "object" ? { ...page.background } : page.background
+    background: page.background && typeof page.background === "object" ? { ...page.background } : page.background,
+    ...(page.guides ? { guides: { x: [...page.guides.x], y: [...page.guides.y] } } : {})
 })
 const validPage = (state: State | undefined): state is State =>
     Boolean(state) && Array.isArray(state!.objects)
@@ -174,6 +439,20 @@ class PageCanvas extends Canvas {
             for (let i = step; i < height; i += step) { ctx.moveTo(x, y + i * v[3]); ctx.lineTo(x + w, y + i * v[3]) }
             ctx.stroke()
         }
+        if (this.page.guides) {
+            ctx.strokeStyle = "#0094c6"
+            ctx.lineWidth = 1
+            ctx.beginPath()
+            for (const gx of this.page.guides.x) {
+                const sx = Math.round(x + gx * v[0]) + 0.5
+                ctx.moveTo(sx, 0); ctx.lineTo(sx, this.height)
+            }
+            for (const gy of this.page.guides.y) {
+                const sy = Math.round(y + gy * v[3]) + 0.5
+                ctx.moveTo(0, sy); ctx.lineTo(this.width, sy)
+            }
+            ctx.stroke()
+        }
         ctx.restore()
     }
 }
@@ -207,6 +486,7 @@ export class Editor extends EventTarget {
     declare layerMode: boolean
     declare layerId: string | null
     declare snapping: boolean
+    declare showRuler: boolean
     declare interactive: boolean
     declare ownView?: boolean
     declare restoring?: boolean
@@ -242,6 +522,7 @@ export class Editor extends EventTarget {
         this.layerMode = false
         this.layerId = null
         this.snapping = true
+        this.showRuler = false
         this.interactive = true // false while a drawing tool is active
         this.history = []
         this.cursor = -1
@@ -298,8 +579,17 @@ export class Editor extends EventTarget {
             if (!(o instanceof IText) || o.isEditing) continue
             const s = o.scaleY
             if (Math.abs(s - 1) < .001 && Math.abs(o.scaleX - 1) < .001) continue
-            o.set({ fontSize: Math.max(4, Math.round(o.fontSize * s * 10) / 10), width: o.width * o.scaleX, scaleX: 1, scaleY: 1 })
-            o.initDimensions()
+            const fontSize = Math.max(4, Math.round(o.fontSize * s * 10) / 10)
+            if (o instanceof CurvedText && o.curve) {
+                const center = o.getCenterPoint()
+                if (o.boxWidth) o.boxWidth = o.boxWidth * o.scaleX
+                o.set({ fontSize, scaleX: 1, scaleY: 1 })
+                o.initDimensions()
+                o.setPositionByOrigin(center, "center", "center")
+            } else {
+                o.set({ fontSize, width: o.width * o.scaleX, scaleX: 1, scaleY: 1 })
+                o.initDimensions()
+            }
             o.setCoords()
         }
     }
@@ -393,9 +683,9 @@ export class Editor extends EventTarget {
         return object
     }
 
-    text(content: string, props: Record<string, unknown> = {}): Textbox {
+    text(content: string, props: Record<string, unknown> = {}): CurvedText {
         const { width, ...rest } = props
-        return new Textbox(content, {
+        return new CurvedText(content, {
             fontFamily: "Inter, 'Noto Sans', Arial, sans-serif", fontSize: this.page.width * .05, fill: "#1b1830",
             width: (width as number | undefined) ?? this.page.width * .6, kind: "text", textAlign: "center", lineHeight: 1.1,
             splitByGrapheme: false, ...rest
@@ -557,6 +847,15 @@ export class Editor extends EventTarget {
             o.dirty = true
             o.setCoords()
         }
+        this.canvas.requestRenderAll()
+        this.emit("selection")
+        this.commitSoon()
+    }
+
+    setCurve(value: number): void {
+        const o = this.active
+        if (!(o instanceof CurvedText)) return
+        o.setCurve(value)
         this.canvas.requestRenderAll()
         this.emit("selection")
         this.commitSoon()
@@ -885,7 +1184,7 @@ export class Editor extends EventTarget {
             target.setCoords()
             const inside = new Set(target instanceof ActiveSelection ? target.getObjects() : [target])
             const others = this.objects.filter(o => !inside.has(o) && o.visible !== false).map(o => this.#rect(o))
-            const s = snapRect(this.#rect(target), others, this.page, 6 / this.zoom)
+            const s = snapRect(this.#rect(target), others, this.page, 6 / this.zoom, this.page.guides)
             target.set({ left: target.left + s.dx, top: target.top + s.dy })
             this.guides = s.guides
         }
@@ -917,6 +1216,7 @@ export class Editor extends EventTarget {
     pack(object: FabricObject): ObjectData {
         const strip = (data: ObjectData): ObjectData => {
             if (data.assetId) data.src = ""
+            if (data.curve) delete data.path
             data.objects?.forEach(strip)
             return data
         }
@@ -1048,7 +1348,9 @@ export class Editor extends EventTarget {
             this.canvas.discardActiveObject()
             place()
             this.canvas.remove(...this.objects)
-            Object.assign(this.page, copyPage(state.page))
+            const nextPage = copyPage(state.page)
+            if (!nextPage.guides) delete this.page.guides
+            Object.assign(this.page, nextPage)
             this.canvas.add(...objects)
             if (this.layerMode) this.layerId = this.byId(this.layerId)?.uid ?? this.objects.at(-1)?.uid ?? null
             else if (!this.byId(this.layerId)) this.layerId = null
@@ -1174,13 +1476,14 @@ export class Editor extends EventTarget {
         return this.busy
     }
 
-    async project(): Promise<Project> {
+    async project({ includeFonts = true } = {}): Promise<Project> {
         // Read all pages and running encodings synchronously before the first await.
         const live = this.snapshot()
         const pages = this.pages.length ? this.pages.map((p, i) => i === this.pageIndex ? live : p) : [live]
         const title = this.title ?? "", used = new Set<string>()
         const visit = (data: ObjectData): void => { if (data.assetId) used.add(data.assetId); data.objects?.forEach(visit) }
         pages.forEach(p => p.objects.forEach(visit))
+        const fonts = includeFonts ? exportOwnFonts(collectFontFamilies(pages)) : {}
         const ready: Record<string, string> = {}
         const pending: [string, Promise<string>][] = []
         for (const id of used) {
@@ -1194,8 +1497,9 @@ export class Editor extends EventTarget {
         }
         const finished = await Promise.all(pending.map(([id, task]) => task.then(url => [id, url] as const)))
         for (const [id, url] of finished) ready[id] = url
-        if (pages.length === 1) return { app: "tasarim-atolyesi", format: 1, title, ...pages[0], assets: ready }
-        return { app: "tasarim-atolyesi", format: 2, title, ...pages[0], more: pages.slice(1), assets: ready }
+        const extra = Object.keys(fonts).length ? { fonts } : {}
+        if (pages.length === 1) return { app: "tasarim-atolyesi", format: 1, title, ...pages[0], assets: ready, ...extra }
+        return { app: "tasarim-atolyesi", format: 2, title, ...pages[0], more: pages.slice(1), assets: ready, ...extra }
     }
 
     async open(project: Project): Promise<void> {
@@ -1224,13 +1528,27 @@ export class Editor extends EventTarget {
                     if (Array.isArray(rest.filters)) rest.filters = rest.filters.filter(f => (f as { type?: unknown })?.type !== "ColorMatrix")
                 }
             }
+            if (rest.type === "Textbox" || rest.type === "IText" || rest.type === "Text") {
+                rest.curve = safeCurve(rest.curve)
+                if (!rest.curve || typeof rest.boxWidth !== "number" || !Number.isFinite(rest.boxWidth) || rest.boxWidth <= 0) delete rest.boxWidth
+                delete rest.path // rebuilt from curve + text
+            }
             if (rest.objects) rest.objects = Array.isArray(rest.objects) ? rest.objects.map(safe).filter(Boolean) as ObjectData[] : []
             return rest
         }
-        const cleanPages: State[] = rawPages.map(p => ({
-            page: { width: p.page.width, height: p.page.height, background: safeBackground(p.page.background), grid: Boolean(p.page.grid) },
-            objects: p.objects.map(safe).filter(Boolean) as ObjectData[]
-        }))
+        const cleanPages: State[] = rawPages.map(p => {
+            const guides = safeGuides(p.page.guides, p.page.width, p.page.height)
+            return {
+                page: {
+                    width: p.page.width, height: p.page.height,
+                    background: safeBackground(p.page.background),
+                    grid: Boolean(p.page.grid),
+                    ...(guides ? { guides } : {})
+                },
+                objects: p.objects.map(safe).filter(Boolean) as ObjectData[]
+            }
+        })
+        if (project.fonts) await importOwnFonts(project.fonts, collectFontFamilies(cleanPages))
         this.title = typeof project.title === "string" ? project.title : ""
         await this.restore({ pages: cleanPages, index: 0 })
         this.history = []
@@ -1257,6 +1575,49 @@ export class Editor extends EventTarget {
         if (width !== this.page.width || height !== this.page.height) this.fit()
         this.canvas.requestRenderAll()
         this.commitSoon()
+    }
+
+    setRuler(on: boolean): void {
+        if (this.showRuler === on) return
+        this.showRuler = on
+        this.emit("ruler", { on })
+        this.canvas.requestRenderAll()
+    }
+
+    addGuide(axis: "x" | "y", pos: number, commit = true): number {
+        const max = axis === "x" ? this.page.width : this.page.height
+        if (!Number.isFinite(pos) || pos < 0 || pos > max) return -1
+        const guides = this.page.guides ?? (this.page.guides = { x: [], y: [] })
+        if (guides[axis].length >= MAX_GUIDES) return -1
+        guides[axis].push(Math.round(pos * 10) / 10)
+        const index = guides[axis].length - 1
+        this.canvas.requestRenderAll()
+        if (commit) this.commit()
+        return index
+    }
+
+    moveGuide(axis: "x" | "y", index: number, pos: number): void {
+        const guides = this.page.guides
+        if (!guides || index < 0 || index >= guides[axis].length) return
+        const max = axis === "x" ? this.page.width : this.page.height
+        guides[axis][index] = Math.round(Math.max(0, Math.min(max, pos)) * 10) / 10
+        this.canvas.requestRenderAll()
+    }
+
+    removeGuide(axis: "x" | "y", index: number, commit = true): void {
+        const guides = this.page.guides
+        if (!guides || index < 0 || index >= guides[axis].length) return
+        guides[axis].splice(index, 1)
+        if (!guides.x.length && !guides.y.length) delete this.page.guides
+        this.canvas.requestRenderAll()
+        if (commit) this.commit()
+    }
+
+    clearGuides(): void {
+        if (!this.page.guides) return
+        delete this.page.guides
+        this.canvas.requestRenderAll()
+        this.commit()
     }
 
     // The page as pixels, without handles, grid or anything outside it.

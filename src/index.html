@@ -15,6 +15,9 @@
   <section id="stage">
     <div id="bar" role="toolbar"></div>
     <div id="canvas-area">
+      <div id="ruler-corner" hidden></div>
+      <canvas id="ruler-top" height="20" hidden></canvas>
+      <canvas id="ruler-left" width="20" hidden></canvas>
       <div id="holder"><canvas id="canvas"></canvas></div>
       <div id="view" role="toolbar"></div>
     </div>
@@ -25,6 +28,7 @@
 <div id="toast" role="status" aria-live="polite"></div>
 <input id="photos" type="file" accept="image/*" multiple hidden>
 <input id="project" type="file" accept=".json,application/json" hidden>
+<input id="fonts" type="file" accept=".ttf,.otf,.woff,.woff2" hidden>
 <script>/*JS*/</script>
 </body>
 </html>
