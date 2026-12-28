@@ -16,9 +16,27 @@ A simple design and drawing app for Linux: posters, posts, stories, slides, logo
 
 Every object can be grabbed and moved at any time. If you prefer to work layer by layer, turn on **Layer mode** in the Layers panel.
 
-## Install on Linux
+## Download
 
-You need Node.js 22.18 or newer. Fedora with GNOME already has what the window needs (`python3-gobject`, `webkitgtk6.0`, `libadwaita`); other systems have not been tried.
+| | File | Needs |
+|---|---|---|
+| **Linux** | [Incursion-linux.tar.gz](https://github.com/bbnet90/incursion/releases/latest/download/Incursion-linux.tar.gz) | tested on Fedora 45 with GNOME |
+| **Android** | [Incursion-android.apk](https://github.com/bbnet90/incursion/releases/latest/download/Incursion-android.apk) | Android 8 or newer, ARM (nearly every phone and tablet) |
+
+**Linux:** unpack and install. No password is needed, it is installed for your user only.
+
+```sh
+tar xf Incursion-linux.tar.gz
+./incursion/linux/install.sh
+```
+
+Then open **Incursion** from the app menu. The window needs `python3-gobject`, `webkitgtk6.0` and `libadwaita`; the installer says so if one is missing.
+
+**Android:** open the APK on your phone and allow installing from that source when Android asks. The app is not in the Play Store, so Android may show a warning.
+
+### Build it yourself
+
+You need Node.js 22.18 or newer.
 
 ```sh
 git clone https://github.com/bbnet90/incursion.git
@@ -27,8 +45,6 @@ npm install
 npm run build
 ./linux/install.sh
 ```
-
-Then open **Incursion** from the app menu. No password is needed: it is installed for your user only.
 
 You can also open `dist/tasarim-atolyesi.html` in a browser. The browser and the app keep separate autosaves.
 
@@ -77,4 +93,4 @@ The code is TypeScript. `npm run build` checks the types and puts everything int
 
 ## License
 
-[MIT](LICENSE). The app also contains [Fabric.js](https://fabricjs.com) (MIT), [Lucide](https://lucide.dev) icons (ISC) and fonts from [Fontsource](https://fontsource.org) under the SIL Open Font License.
+[MIT](LICENSE). The app also contains [Fabric.js](https://fabricjs.com) (MIT), [Lucide](https://lucide.dev) icons (ISC) and fonts from [Fontsource](https://fontsource.org) under the SIL Open Font License: see [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt).

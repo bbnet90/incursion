@@ -9,3 +9,12 @@ src-tauri/gen/schemas/
 keystore.properties
 *.apk
 dist-web/
+
+# Keys and secrets
+.env*
+*.keystore
+*.p12
+*.pem
+*.key
+*.idsig
+*.aab
