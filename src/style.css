@@ -110,6 +110,7 @@ main { flex: 1; display: flex; min-height: 0; }
 .sure { position: absolute; top: 4px; right: 4px; height: 30px; padding: 0 10px; background: var(--danger); color: var(--paper); font-weight: 700; font-size: 12px; }
 .grid:has(.blend) { margin-bottom: 8px; }
 .blend { height: 34px; box-shadow: inset 0 0 0 1px rgba(20, 30, 26, .22); }
+.directions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .blend[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: 2px; }
 .made .photo { width: 100%; cursor: grab; }
 .made .photo:hover { border-color: var(--accent); }

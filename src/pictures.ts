@@ -1,5 +1,6 @@
 // Turning drawings into picture files without stopping the page, and the photo object of the page.
 import { FabricImage, classRegistry, getFilterBackend, util } from "fabric"
+import { paintTint } from "./gradient.ts"
 import type { Abortable, ImageSource, SerializedImageProps, TOptions, filters } from "fabric"
 
 interface Pending {
@@ -122,11 +123,12 @@ export class Photo extends FabricImage {
     }
 
     override needsItsOwnCache(): boolean {
-        return Boolean(this._maskEl) || super.needsItsOwnCache()
+        return Boolean(this._maskEl || this.tint) || super.needsItsOwnCache()
     }
 
     override _renderFill(ctx: CanvasRenderingContext2D): void {
         super._renderFill(ctx)
+        if (this.tint) paintTint(ctx, this.tint, -this.width / 2, -this.height / 2, this.width, this.height)
         const mask = this._maskEl
         if (!mask) return
         const orig = this._originalElement
@@ -171,7 +173,7 @@ export class Photo extends FabricImage {
 
     override getSvgSrc(filtered?: boolean): string {
         const element = filtered ? this._element : this._originalElement
-        if (filtered && element && this._maskEl) {
+        if (filtered && element && (this._maskEl || this.tint)) {
             const w = ("naturalWidth" in element ? (element.naturalWidth || element.width) : element.width) || 1
             const h = ("naturalHeight" in element ? (element.naturalHeight || element.height) : element.height) || 1
             const c = document.createElement("canvas")
@@ -179,8 +181,12 @@ export class Photo extends FabricImage {
             c.height = h
             const g = c.getContext("2d")!
             g.drawImage(element, 0, 0, w, h)
-            g.globalCompositeOperation = "destination-in"
-            g.drawImage(this._maskEl, 0, 0, w, h)
+            const sx = this._filterScalingX, sy = this._filterScalingY
+            if (this.tint) paintTint(g, this.tint, this.cropX * sx, this.cropY * sy, this.width * sx, this.height * sy)
+            if (this._maskEl) {
+                g.globalCompositeOperation = "destination-in"
+                g.drawImage(this._maskEl, 0, 0, w, h)
+            }
             return c.toDataURL()
         }
         if (element) {

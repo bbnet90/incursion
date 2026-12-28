@@ -1,7 +1,7 @@
 // Drawing tools. Every stroke, shape or filled area becomes its own object on the page.
 import { FabricImage, IText, Path, Point, util } from "fabric"
 import type { FabricObject, ImageSource, PathProps, TMat2D, TPointerEvent, TPointerEventInfo } from "fabric"
-import type { Box, ToolName, ToolOptions, XY } from "./types.ts"
+import type { Blend, Box, ToolName, ToolOptions, XY } from "./types.ts"
 import type { Editor, PageCanvas } from "./editor.ts"
 import { canvasOf } from "./editor.ts"
 import { firstColor } from "./gradient.ts"
@@ -48,7 +48,7 @@ function nib(points: XY[], size: number): string {
     return d
 }
 
-const TAPPED = new Set(["polygon", "fill", "pick", "zoom", "text"]) // act on one touch, without dragging
+const TAPPED = new Set(["polygon", "fill", "gradient", "pick", "zoom", "text"]) // act on one touch, without dragging
 
 interface CropState {
     target: FabricImage; before: Partial<FabricImage>; origin: Point; box: Box; full: Box
@@ -104,6 +104,7 @@ export class Tools {
         this.options = {
             brush: "pencil", size: 12, color1: "#1b1830", color2: "#ffffff", opacity: 1,
             shape: "rect", outline: false, fill: true, tolerance: 40, eraseAll: false,
+            blend: { from: "#ffd21f", to: "#e4572e", direction: "down" },
             maskMode: "hide", maskSoftness: 0.5
         }
         this.points = null
@@ -303,6 +304,11 @@ export class Tools {
         switch (this.name) {
             case "polygon": (this.points ??= []).push(p); this.#polygon(p); break
             case "fill": this.fill(p, second ? this.options.color2 : this.options.color1); break
+            case "gradient": {
+                const { from, to, direction } = this.options.blend
+                this.fill(p, second ? { from: to, to: from, direction } : { from, to, direction })
+                break
+            }
             case "pick": this.pick(p, second); break
             case "zoom": this.editor.zoomTo(this.editor.zoom * (alt || second ? 1 / 1.5 : 1.5), { x, y }); break
             case "text": this.#placeText(p); break
@@ -740,10 +746,17 @@ export class Tools {
     }
 
     // On a shape or text: change its colour. Anywhere else: fill the closed area under the pointer.
-    async fill(p: XY, color: string): Promise<void> {
+    // A gradient goes on whatever is touched, also on photos, drawings and groups.
+    async fill(p: XY, paint: string | Blend): Promise<void> {
         const { page } = this.editor
         if (p.x < 0 || p.y < 0 || p.x >= page.width || p.y >= page.height) return
         const hit = this.#topAt(p)
+        if (hit && typeof paint !== "string") {
+            this.editor.paint(hit, paint)
+            this.canvas.requestRenderAll()
+            return this.editor.commit()
+        }
+        const color = typeof paint === "string" ? paint : paint.from
         if (hit && ((hit.kind === "shape" && !OPEN.has(hit.shapeId!)) || hit instanceof IText || hit.kind === "fill")) {
             if (hit instanceof FabricImage) return this.#recolor(hit, color)
             hit.set({ fill: color, dirty: true })
@@ -757,12 +770,13 @@ export class Tools {
         let mask = floodMask(data, w, h, p.x * scale, p.y * scale, this.options.tolerance)
         const box = maskBounds(mask, w, h)
         if (!box) return
-        if (!this.editor.objects.some(o => o.visible !== false)) return this.editor.setPage({ background: color })
+        if (!this.editor.objects.some(o => o.visible !== false)) return this.editor.setPage({ background: paint })
         mask = growMask(mask, w, h, 1) // reach under the soft edge of the outline
         const bounds = maskBounds(mask, w, h)!, out = canvasOf(bounds.w, bounds.h)
         out.getContext("2d")!.putImageData(new ImageData(maskToImage(mask, w, h, bounds, rgba(color)), bounds.w, bounds.h), 0, 0)
         const image = await this.editor.imageFromCanvas(out, {
-            left: bounds.x / scale, top: bounds.y / scale, scaleX: 1 / scale, scaleY: 1 / scale, strokeWidth: 0, kind: "fill", name: "fill"
+            left: bounds.x / scale, top: bounds.y / scale, scaleX: 1 / scale, scaleY: 1 / scale, strokeWidth: 0, kind: "fill", name: "fill",
+            ...(typeof paint === "string" ? {} : { tint: { ...paint, strength: 1 } })
         })
         this.editor.add(image, { select: false })
     }

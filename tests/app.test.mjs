@@ -646,7 +646,7 @@ test("the only design of an older version moves into My designs", async () => {
 test("colour blend on the page and on a shape: seen, saved, undone and in the SVG", async () => {
     await panel("Page")
     await page.locator("#panel .blend").first().click()
-    await page.locator("#panel").getByRole("button", { name: "To the right", exact: true }).click()
+    await page.locator("#panel").getByRole("button", { name: "Horizontal", exact: true }).click()
     await settle()
     const close = (a, b) => assert.ok(a.every((v, i) => Math.abs(v - b[i]) < 6), `${a} / ${b}`)
     const left = [255, 210, 31, 255], right = [228, 87, 46, 255]
@@ -657,7 +657,7 @@ test("colour blend on the page and on a shape: seen, saved, undone and in the SV
     await click(400, 400)
     await page.locator("#bar").getByRole("button", { name: "Gradient" }).click()
     await page.locator(".pop .blend").nth(2).click()
-    await page.locator(".pop").getByRole("button", { name: "Down to the right" }).click()
+    await page.locator(".pop").getByRole("button", { name: "Diagonal", exact: true }).click()
     await settle()
     close(await pixel(204, 204), [154, 219, 232, 255])
     close(await pixel(595, 595), [22, 119, 201, 255])
@@ -2169,7 +2169,7 @@ test("gradient on text and from the middle: straight, two lines, curved, kept an
     await settle()
     await page.locator("#bar").getByRole("button", { name: "Gradient" }).click()
     await page.locator(".pop .blend").first().click()
-    await page.locator(".pop").getByRole("button", { name: "To the right", exact: true }).click()
+    await page.locator(".pop").getByRole("button", { name: "Horizontal", exact: true }).click()
     await settle()
     const box = await run(() => { const b = studio.editor.active.getBoundingRect(); return [b.left, b.top, b.width, b.height].map(Math.round) })
     const [l, tp, w, ht] = box, half = Math.round(ht / 2)
@@ -2188,7 +2188,7 @@ test("gradient on text and from the middle: straight, two lines, curved, kept an
     // A space in curved text once made a broken SVG file
     assert.equal(await run(() => { studio.editor.update({ text: "one two  three" }); return new DOMParser().parseFromString(studio.editor.toSVG(), "image/svg+xml").querySelector("parsererror")?.textContent ?? "" }), "")
     // From the middle, then kept in a file
-    await page.locator(".pop").getByRole("button", { name: "From the middle" }).click()
+    await page.locator(".pop").getByRole("button", { name: "Round" }).click()
     assert.equal(await run(() => studio.editor.active.fill.type), "radial")
     const again = await run(async () => { await studio.editor.open(await studio.editor.project()); return [studio.editor.objects[0].fill.type, studio.editor.page.background.direction] })
     assert.deepEqual(again, ["radial", "out"])
@@ -2229,5 +2229,89 @@ test("moving, turning and sizing several chosen things at once: saved in the rig
     assert.equal((await state()).chosen, 0)
     await click(375, 325)
     assert.equal((await state()).chosen, 1)
+    clean()
+})
+
+test("gradient tool: shape, text, photo, drawing, line, group and empty area, kept, undone and in the SVG", async () => {
+    await run(async () => {
+        const e = studio.editor, c = document.createElement("canvas"); c.width = c.height = 200
+        const g = c.getContext("2d"); g.fillStyle = "#808080"; g.fillRect(0, 0, 200, 200)
+        e.snapping = false
+        const photo = await e.image(c.toDataURL(), { left: 60, top: 60 }); photo.set({ left: 60, top: 60, scaleX: 1, scaleY: 1 }); photo.setCoords(); e.add(photo, { select: false })
+        studio.tools.options.color1 = "#ff0000"
+    })
+    await rect(340, 60, 200, 200)
+    await run(() => { studio.tools.options.brush = "crayon"; studio.tools.options.size = 60; studio.tools.use("draw") })
+    const spot = (x, y) => run(([x, y]) => { const e = studio.editor, v = e.canvas.viewportTransform, r = e.canvas.upperCanvasEl.getBoundingClientRect(); return [r.left + x * v[0] + v[4], r.top + y * v[3] + v[5]] }, [x, y])
+    const pull = async (a, b) => { await page.mouse.move(...await spot(...a)); await page.mouse.down(); await page.mouse.move(...await spot(...b), { steps: 8 }); await page.mouse.up(); await settle() }
+    await pull([640, 160], [940, 160])
+    await run(() => { studio.tools.options.brush = "pencil"; studio.tools.options.size = 40; studio.tools.use("draw") })
+    await pull([100, 400], [500, 400])
+    await page.waitForFunction(() => studio.editor.objects.length === 4)
+    const count = await run(() => studio.editor.cursor)
+    await panel("Draw")
+    await page.locator("#panel").getByRole("button", { name: "Gradient", exact: true }).click()
+    await page.locator("#panel .blend").nth(2).click() // light blue to blue
+    await page.locator("#panel").getByRole("button", { name: "Horizontal", exact: true }).click()
+    for (const [x, y] of [[160, 160], [440, 160], [300, 400]]) { await click(x, y); await settle() }
+    // The crayon has holes: touch it where there is paint
+    const paint = await run(() => { const e = studio.editor, d = e.render().getContext("2d").getImageData(0, 0, 1080, 1080).data; for (let x = 700; x < 900; x++) if (d[(160 * 1080 + x) * 4 + 1] < 110 && d[(160 * 1080 + x + 1) * 4 + 1] < 110) return x; return 0 })
+    assert.ok(paint, "paint found")
+    await click(paint, 160)
+    await settle()
+    assert.equal(await run(() => studio.editor.cursor), count + 4)
+    const looks = () => run(async () => {
+        const e = studio.editor, image = new Image()
+        image.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(e.toSVG()); await image.decode()
+        const c = document.createElement("canvas"); c.width = c.height = 1080; c.getContext("2d").drawImage(image, 0, 0, 1080, 1080)
+        const at = g => [[65, 160], [255, 160], [345, 160], [535, 160], [90, 400], [510, 400]].map(p => [...g.getImageData(...p, 1, 1).data].slice(0, 3))
+        const sum = g => { const d = g.getImageData(600, 120, 380, 80).data; let left = [0, 0], right = [0, 0]; for (let i = 0; i < d.length; i += 4) if (d[i] < 200) { const s = (i / 4) % 380 < 120 ? left : (i / 4) % 380 > 260 ? right : null; if (s) { s[0] += d[i]; s[1]++ } } return [left[0] / left[1], right[0] / right[1]] }
+        const page = e.render().getContext("2d"), svg = c.getContext("2d")
+        return [[at(page), sum(page)], [at(svg), sum(svg)]]
+    })
+    const right = all => { for (const [dots, spray] of all) {
+        const near = (i, want, d) => assert.ok(dots[i].every((v, k) => Math.abs(v - want[k]) < d), `${i}: ${dots[i]} / ${want}`)
+        near(0, [144, 183, 190], 8); near(1, [64, 123, 172], 8) // the photo stays visible under it
+        near(2, [154, 219, 232], 10); near(3, [22, 119, 201], 10)
+        near(4, [154, 219, 232], 14); near(5, [22, 119, 201], 14)
+        assert.ok(spray[0] - spray[1] > 15, `spray ${spray}`)
+    } }
+    right(await looks())
+    await run(async () => studio.editor.open(await studio.editor.project()))
+    await settle()
+    right(await looks())
+    // Up and down on a flat line, changed in the bar
+    await use("select")
+    await click(300, 400)
+    await page.locator("#bar").getByRole("button", { name: "Gradient" }).click()
+    await page.locator(".pop").getByRole("button", { name: "Vertical", exact: true }).click()
+    await settle()
+    const top = await pixel(300, 384), bottom = await pixel(300, 416)
+    assert.ok(top[0] - bottom[0] > 80, `${top} / ${bottom}`)
+    // The photo: weaker, then away
+    await run(() => studio.back())
+    await click(160, 160)
+    await page.locator("#bar").getByRole("button", { name: "Gradient" }).click()
+    await page.locator(".pop").getByRole("slider", { name: "Strength" }).fill("100")
+    await settle()
+    assert.ok((await pixel(65, 160))[1] > 210)
+    await page.locator(".pop").getByRole("button", { name: "No gradient" }).click()
+    await settle()
+    assert.deepEqual((await pixel(65, 160)).slice(0, 3), [128, 128, 128])
+    await run(() => { studio.back(); studio.editor.step(-1) })
+    await settle()
+    assert.ok((await pixel(65, 160))[1] > 160)
+    // A group, and the empty part of the page
+    await run(() => { const e = studio.editor; e.select(e.objects.slice(0, 2)); e.group(); e.select([]); studio.tools.options.blend = { from: "#ff0000", to: "#00ff00", direction: "down" }; studio.tools.use("gradient") })
+    await click(440, 160)
+    await settle()
+    assert.ok((await pixel(440, 65))[0] > 230 && (await pixel(440, 255))[1] > 230)
+    await click(800, 800)
+    await page.waitForFunction(() => studio.editor.objects.some(o => o.kind === "fill"))
+    await settle()
+    assert.ok((await pixel(800, 5))[0] > 230 && (await pixel(800, 1075))[1] > 230)
+    // A file with a wrong tint
+    const odd = await run(async () => { const e = studio.editor, p = await e.project(); const walk = o => { if (o.tint) o.tint = { from: "url(x)", to: "#000000", direction: "down", strength: 5 }; o.objects?.forEach(walk) }; p.objects.forEach(walk); await e.open(p); return e.objects.filter(o => o.tint).length })
+    assert.equal(odd, 0)
     clean()
 })

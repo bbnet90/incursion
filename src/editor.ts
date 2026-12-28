@@ -3,10 +3,10 @@ import {
     ActiveSelection, Canvas, FabricImage, FabricObject, Group, IText, Path, Point, StaticCanvas, Textbox, classRegistry, filters, util
 } from "fabric"
 import type { ImageProps, TSVGReviver, TextStyle, TextStyleDeclaration, TMat2D, TMatColorMatrix } from "fabric"
-import type { Background, ObjectData, Page, PageGuides, Project, State, Step, XY } from "./types.ts"
+import type { Blend, Background, ObjectData, Page, PageGuides, Project, State, Step, XY } from "./types.ts"
 import type { Guide, Rect } from "./snap.ts"
 import { exportOwnFonts, importOwnFonts } from "./fonts.ts"
-import { colourAt, gradientOf, pageSVG, paintPage, safeBackground } from "./gradient.ts"
+import { colourAt, gradientOf, pageSVG, paintPage, safeBackground, safeTint, shapeGradient, strokeGradient } from "./gradient.ts"
 import { Photo, dataURL, encode, setPhotoLookup } from "./pictures.ts"
 import { DEFAULT_CURVE, isDefaultCurve, safeCurve, safeNum, sharpenMatrix, temperatureMatrix, Tone } from "./tone.ts"
 import type { Curve } from "./tone.ts"
@@ -34,7 +34,7 @@ Object.assign(FabricObject.ownDefaults, {
 })
 
 // Own fields that must survive saving, undo and copying.
-const EXTRA = ["uid", "name", "kind", "shapeId", "assetId", "maskId", "userLocked", "radius", "frame", "look", "curve", "boxWidth", "temperature", "sharpness"]
+const EXTRA = ["uid", "name", "kind", "shapeId", "assetId", "maskId", "userLocked", "radius", "frame", "look", "curve", "boxWidth", "temperature", "sharpness", "tint"]
 FabricObject.customProperties = EXTRA
 
 const MAX_GUIDES = 50
@@ -787,6 +787,7 @@ export class Editor extends EventTarget {
             look: target.look,
             temperature: target.temperature,
             sharpness: target.sharpness,
+            tint: target.tint,
             filters: target.filters ? [...target.filters] : [],
             imageSmoothing: target.imageSmoothing,
         } as Partial<ImageProps>)
@@ -922,6 +923,47 @@ export class Editor extends EventTarget {
     }
 
     // ---- changing the selection ----
+    // One gradient or one plain colour for anything: letters and closed shapes inside, lines along the line, pictures on top.
+    paint(o: FabricObject, paint: Blend | string): void {
+        const blend = typeof paint === "string" ? null : paint
+        if (o instanceof Group) o.getObjects().forEach(child => this.paint(child, paint))
+        else if (o instanceof FabricImage) {
+            const drawn = o.kind === "stroke" || o.kind === "fill"
+            if (blend) o.tint = { from: blend.from, to: blend.to, direction: blend.direction, strength: o.tint?.strength ?? (drawn ? 1 : .6) }
+            else o.tint = drawn ? { from: paint as string, to: paint as string, direction: "down", strength: 1 } : undefined
+        } else {
+            const line = () => o.set({ stroke: blend ? strokeGradient(blend, o.width, o.height, o.strokeWidth) : paint })
+            const empty = !o.fill || o.fill === "transparent"
+            if (!empty) o.set({ fill: blend ? shapeGradient(blend) : paint })
+            // The slanted pen has a thin outline of its own colour
+            if (empty || o.kind === "stroke") line()
+        }
+        o.dirty = true
+    }
+
+    paintOf(o: FabricObject | undefined): Blend | null {
+        if (!o) return null
+        if (o instanceof Group) return o.getObjects().map(child => this.paintOf(child)).find(Boolean) ?? null
+        if (o instanceof FabricImage) return o.tint && o.tint.from !== o.tint.to ? o.tint : null
+        return gradientOf(!o.fill || o.fill === "transparent" ? o.stroke : o.fill)
+    }
+
+    setTintStrength(strength: number): void {
+        for (const o of this.selected) if (o.tint) { o.tint = { ...o.tint, strength }; o.dirty = true }
+        this.canvas.requestRenderAll()
+        this.commitSoon()
+    }
+
+    paintSelected(paint: Blend | string): void {
+        const text = this.active
+        // While some letters are marked, only those.
+        if (text instanceof IText && text.isEditing) return this.update({ fill: typeof paint === "string" ? paint : shapeGradient(paint) })
+        this.selected.forEach(o => this.paint(o, paint))
+        this.canvas.requestRenderAll()
+        this.emit("selection")
+        this.commitSoon()
+    }
+
     update(props: Record<string, unknown>): void {
         for (const o of this.selected) {
             const own: Record<string, unknown> = { ...props }
@@ -1663,6 +1705,8 @@ export class Editor extends EventTarget {
                 if (rest.frame !== undefined && !isFrame(rest.frame)) { delete rest.frame; delete rest.clipPath }
                 const validLook = isLook(rest.look) ? rest.look : "none"
                 if (validLook === "none") delete rest.look
+                const tint = safeTint(rest.tint)
+                if (tint) rest.tint = tint; else delete rest.tint
                 const validTemp = safeNum(rest.temperature, -1, 1, 0)
                 if (validTemp) rest.temperature = validTemp; else delete rest.temperature
                 const validSharp = safeNum(rest.sharpness, 0, 1, 0)

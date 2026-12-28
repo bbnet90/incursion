@@ -2,7 +2,7 @@
 import { FabricImage, Group, IText, Path, Point, Shadow } from "fabric"
 import { FONTS, SYSTEM_FONTS, addOwnFont, importOwnFonts, loadStoredFonts, ownFontNames, primaryFont, removeOwnFont } from "./fonts.ts"
 import { language, setLanguage, t } from "./i18n.ts"
-import { DIRECTIONS, firstColor, gradientOf, GRADIENTS, shapeGradient } from "./gradient.ts"
+import { DIRECTIONS, firstColor, gradientOf, GRADIENTS } from "./gradient.ts"
 import { icon } from "./icons.ts"
 import { SHAPES, shapePath } from "./shapes.ts"
 import { fitRect } from "./snap.ts"
@@ -63,7 +63,7 @@ interface EditorState { panel: string | null; type: string; scale: number; trans
 const PALETTE = ["#000000", "#5f6368", "#b3261e", "#e4572e", "#f5a524", "#ffd21f", "#2e9e5b", "#0b7a5c", "#1677c9", "#1d2a44",
     "#ffffff", "#d5d9dc", "#f28f79", "#ffc9a9", "#fbe6a2", "#d9f24b", "#bfe8cf", "#9adbe8", "#c9b6ff", "#f5b5d0"]
 const BRUSH_ICONS: Record<string, string> = { pencil: "pencil", brush: "brush", calligraphy: "pen-tool", marker: "highlighter", crayon: "palette", spray: "spray-can", watercolor: "droplets" }
-const TOOLS: [ToolName, string][] = [["select", "mouse-pointer-2"], ["lasso", "lasso"], ["erase", "eraser"], ["fill", "paint-bucket"], ["pick", "pipette"], ["text", "type"], ["pan", "hand"], ["zoom", "zoom-in"]]
+const TOOLS: [ToolName, string][] = [["select", "mouse-pointer-2"], ["lasso", "lasso"], ["erase", "eraser"], ["fill", "paint-bucket"], ["gradient", "blend"], ["pick", "pipette"], ["text", "type"], ["pan", "hand"], ["zoom", "zoom-in"]]
 
 const $ = (id: string) => document.getElementById(id)
 
@@ -860,7 +860,8 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
                 tools.name === "erase" && check(t("eraseAll"), o.eraseAll, v => { o.eraseAll = v }),
                 tools.name === "erase" && h("p", { class: "hint" }, t("eraseAllHint")),
                 tools.name === "fill" && slider(t("tolerance"), o.tolerance, 0, 150, 5, v => { o.tolerance = v }),
-                ...colorPart(), h("p", { class: "hint" }, t("rightClick"))
+                ...(tools.name === "gradient" ? [h("h2", {}, t("gradient")), h("p", { class: "hint" }, t("gradientHint")), gradientPart(() => o.blend, spec => { if (typeof spec !== "string") o.blend = spec }, "")]
+                    : [...colorPart(), h("p", { class: "hint" }, t("rightClick"))])
             ]
         },
         ai: () => {
@@ -936,8 +937,8 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
             h("button", { class: "plain wide", type: "submit", style: "margin-top:6px" }, label))
     }
 
-    // Ready colour pairs; for the one in use also its two colours and its direction.
-    function gradientPart(read: () => unknown, apply: (spec: Blend | string) => void) {
+    // Ready colour pairs; for the one in use also its two colours and its direction. `off` names the button that takes the gradient away.
+    function gradientPart(read: () => unknown, apply: (spec: Blend | string) => void, off = t("oneColor")) {
         const box = h("div"), css: Record<Direction, string> = { down: "to bottom", right: "to right", "down-right": "to bottom right", "up-right": "to top right", out: "" }
         const icons: Record<Direction, string> = { down: "arrow-down", right: "arrow-right", "down-right": "arrow-down-right", "up-right": "arrow-up-right", out: "circle-dot" }
         const draw = () => {
@@ -948,8 +949,8 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
                     "aria-pressed": String(now?.from === from && now?.to === to), style: `background:${direction === "out" ? `radial-gradient(closest-side,${from},${to})` : `linear-gradient(${css[direction]},${from},${to})`}`, onclick: () => set({ from, to }) }))),
                 ...(now ? [
                     h("div", { class: "row" }, h("div", { class: "pair" }, colorInput(t("color1"), now.from, c => set({ from: c }, false)), button("arrow-left-right", t("swap"), () => set({ from: gradientOf(read())!.to, to: gradientOf(read())!.from })), colorInput(t("color2"), now.to, c => set({ to: c }, false))),
-                        h("button", { class: "plain", type: "button", onclick: () => { apply(gradientOf(read())!.from); draw() } }, t("oneColor"))),
-                    h("div", { class: "row tight", style: "justify-content:flex-start" }, (Object.keys(DIRECTIONS) as Direction[]).map(d => button(icons[d], t("to-" + d), () => set({ direction: d }), { "aria-pressed": String(d === direction) })))
+                        off && h("button", { class: "plain", type: "button", onclick: () => { apply(gradientOf(read())!.from); draw() } }, off)),
+                    h("div", { class: "directions" }, (Object.keys(DIRECTIONS) as Direction[]).map(d => button(icons[d], t("to-" + d), () => set({ direction: d }), { text: true, "aria-pressed": String(d === direction) })))
                 ] : []))
         }
         draw()
@@ -1108,7 +1109,12 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
         }
         const parts: Child[] = [], many = editor.selected.length > 1
         const pop = (key: string, name: string, label: string, content: () => Child) => { const b: HTMLButtonElement = button(name, label, () => openPopup(b, key, ...[content()].flat()), { text: true, "aria-expanded": "false" }); return b }
-        const fillGradient = () => pop("gradient", "blend", t("gradient"), () => gradientPart(() => o!.fill, fill => editor.update({ fill: typeof fill === "string" ? fill : shapeGradient(fill) })))
+        const fillGradient = () => pop("gradient", "blend", t("gradient"), () => {
+            const box = h("div"), picture = o instanceof FabricImage && o.kind === "image"
+            const strength = () => box.replaceChildren(...(o instanceof FabricImage && o.tint ? [slider(t("strength"), Math.round(o.tint.strength * 100), 5, 100, 5, v => editor.setTintStrength(v / 100), v => v + "%")] : []))
+            strength()
+            return [gradientPart(() => editor.paintOf(o ?? editor.selected[0]), paint => { editor.paintSelected(paint); strength() }, picture ? t("noGradient") : undefined), box]
+        })
         if (o instanceof IText) {
             const own = ownFontNames()
             const builtin = [...FONTS.map(f => f[0]), ...SYSTEM_FONTS]
@@ -1137,7 +1143,7 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
         } else if (o instanceof FabricImage) {
             const drawn = o.kind !== "image"
             if (!drawn) parts.push(button("crop", t("crop"), () => tools.startCrop(o), { text: true }), pop("frame", "shapes", t("shape"), () => framePart(o)))
-            parts.push(button("scissors", t("cutOut"), () => { tools.startCutOut(o); toast(t("cutOutHint")) }, { text: true }))
+            parts.push(fillGradient(), button("scissors", t("cutOut"), () => { tools.startCutOut(o); toast(t("cutOutHint")) }, { text: true }))
             if (!drawn && o instanceof Photo) parts.push(
                 pop("retouch", "wand-sparkles", t("retouch"), () => retouchPart(o)),
                 pop("mask", "venetian-mask", t("mask"), () => maskPart(o)),
@@ -1147,10 +1153,11 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
             const open = o.fill === null || o.shapeId === "line" || o.shapeId === "curve"
             if (!open) parts.push(colorInput(t("color"), o.fill, c => editor.update({ fill: c })), button("square", t("noBackground"), () => { editor.update({ fill: "transparent", ...(o.stroke ? {} : { stroke: hexOf(o.fill), strokeWidth: 8 }) }); drawBar() }))
             else parts.push(colorInput(t("color"), o.stroke, c => editor.update({ stroke: c })))
-            if (!open) parts.push(fillGradient())
+            parts.push(fillGradient())
             parts.push(pop("outline", "sliders-horizontal", t("outline"), () => outlinePart(o)))
             if (isClosedShape(o)) parts.push(button("image-plus", t("photoInside"), () => { photoTarget = o; $("photos")!.click() }, { text: true }))
         }
+        if (many || o instanceof Group) parts.push(fillGradient())
         if (parts.length) parts.push(gap())
         const box = pop("opacity", "droplets", t("opacity"), () => [slider(t("opacity"), Math.round(o.opacity * 100), 0, 100, 1, v => editor.update({ opacity: v / 100 }), v => v + "%"), blendPart(o), ...shadowPart(o)])
         parts.push(box, pop("position", "layers", t("position"), () => positionPart(many)), gap())
@@ -1497,8 +1504,8 @@ export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
         const step = (e.shiftKey ? 10 : 1) * Math.max(1, Math.round(editor.page.width / 1000))
         const arrows = ({ ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] } as Record<string, [number, number]>)[e.key]
         if (arrows && editor.active) { e.preventDefault(); return editor.nudge(...arrows) }
-        const tool = ({ v: "select", p: "draw", e: "erase", b: "fill", i: "pick", t: "text", l: "lasso", z: "zoom" } as Record<string, ToolName>)[key]
-        if (tool && !e.altKey) { tools.use(tool); if (["draw", "erase", "fill", "pick"].includes(tool) && state.panel !== "draw") { state.panel = "draw"; drawRail(); drawPanel() } }
+        const tool = ({ v: "select", p: "draw", e: "erase", b: "fill", g: "gradient", i: "pick", t: "text", l: "lasso", z: "zoom" } as Record<string, ToolName>)[key]
+        if (tool && !e.altKey) { tools.use(tool); if (["draw", "erase", "fill", "gradient", "pick"].includes(tool) && state.panel !== "draw") { state.panel = "draw"; drawRail(); drawPanel() } }
     })
     addEventListener("keyup", e => { if (e.key === " ") tools.panning = false })
     addEventListener("blur", () => { tools.panning = false })

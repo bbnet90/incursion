@@ -1,6 +1,6 @@
 // Two colours that flow into each other. On the page it is { from, to, direction }; on a shape it is a Fabric gradient.
 import { Gradient } from "fabric"
-import type { Background, Blend, Direction } from "./types.ts"
+import type { Background, Blend, Direction, Tint } from "./types.ts"
 
 interface GradientLike {
     colorStops: { offset: number; color: string }[]
@@ -22,13 +22,41 @@ export function shapeGradient({ from, to, direction }: Blend): Gradient<"linear"
     return new Gradient<"linear">({ type: "linear", gradientUnits: "percentage", coords: { x1, y1, x2, y2 }, colorStops })
 }
 
+// For an outline or a drawn line. A straight line has no width or no height, so the thickness of the line counts too.
+export function strokeGradient({ from, to, direction }: Blend, width: number, height: number, thickness: number): Gradient<"linear"> | Gradient<"radial"> {
+    const [x1, y1, x2, y2] = DIRECTIONS[direction], w = width + thickness, h = height + thickness, edge = thickness / 2
+    const colorStops = [{ offset: 0, color: from }, { offset: 1, color: to }]
+    const coords = { x1: x1 * w - edge, y1: y1 * h - edge, x2: x2 * w - edge, y2: y2 * h - edge }
+    if (direction === "out") return new Gradient<"radial">({ type: "radial", gradientUnits: "pixels", coords: { ...coords, r1: 0, r2: Math.max(w, h) / 2 }, colorStops })
+    return new Gradient<"linear">({ type: "linear", gradientUnits: "pixels", coords, colorStops })
+}
+
+// Lays the colours over what is already painted inside the box
+export function paintTint(ctx: CanvasRenderingContext2D, tint: Tint, x: number, y: number, width: number, height: number): void {
+    ctx.save()
+    ctx.globalCompositeOperation = "source-atop"
+    ctx.globalAlpha = tint.strength
+    ctx.translate(x, y)
+    ctx.beginPath()
+    ctx.rect(0, 0, width, height)
+    ctx.clip()
+    paintPage(ctx, tint, width, height)
+    ctx.restore()
+}
+
+export function safeTint(value: unknown): Tint | undefined {
+    if (!isSpec(value)) return undefined
+    const { strength } = value as Partial<Tint>
+    return { from: value.from, to: value.to, direction: value.direction, strength: typeof strength === "number" && strength >= 0 && strength <= 1 ? strength : 1 }
+}
+
 // { from, to, direction } of a page colour or a shape's fill, or null for a plain colour
 export function gradientOf(fill: unknown): Blend | null {
     if (!fill || typeof fill !== "object") return null
     if (isSpec(fill)) return fill
     if (!Array.isArray((fill as GradientLike).colorStops) || !(fill as GradientLike).coords) return null
     const stops = [...(fill as GradientLike).colorStops].sort((a, b) => a.offset - b.offset), { x1, y1, x2, y2 } = (fill as GradientLike).coords
-    const direction = (fill as GradientLike).type === "radial" ? "out" : Object.keys(DIRECTIONS).find(k => String(DIRECTIONS[k as Direction]) === String([x1, y1, x2, y2])) ?? "down"
+    const direction: Direction = (fill as GradientLike).type === "radial" ? "out" : x1 === x2 ? "down" : y1 === y2 ? "right" : y2 > y1 ? "down-right" : "up-right"
     const spec = { from: stops[0]?.color, to: stops.at(-1)?.color, direction }
     return isSpec(spec) ? spec : null
 }

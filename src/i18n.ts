@@ -5,7 +5,8 @@ type Lang = "en" | "tr"
 const en: Dict = {
     mine: "My designs", newDesign: "New design", mineNone: "Your designs will be kept here by themselves.", openNow: "Open now", sureDelete: "Delete?", mineFailed: "This design could not be opened.",
     mineStays: "They are kept only on this device, inside this app. To move one or keep a copy, use Save project.", keptDesign: "Your earlier design is in My designs.",
-    gradient: "Gradient", "to-out": "From the middle", oneColor: "One colour", "to-down": "Down", "to-right": "To the right", "to-down-right": "Down to the right", "to-up-right": "Up to the right",
+    gradient: "Gradient", "to-out": "Round", oneColor: "One colour", "to-down": "Vertical", "to-right": "Horizontal", "to-down-right": "Diagonal", "to-up-right": "Other diagonal", noGradient: "No gradient", strength: "Strength",
+    gradientHint: "Choose the colours and the direction, then tap anything on the page: shape, text, photo, drawing or group. On an empty area it fills that area.",
     pageShape: "Page shape", otherShape: "Other shape", shapeWrong: "Write the shape like 9:16.", hideMenu: "Hide menu",
     ai: "AI", aiTitle: "Make a design with AI", aiMake: "Make it", aiWorking: "Working… press to stop", aiMade: "Made with AI", aiNone: "Your AI designs will be kept here.",
     aiExample: "For example: a round badge for a tennis club called Ace",
@@ -78,7 +79,7 @@ const en: Dict = {
     star4: "Star, 4 points", star5: "Star, 5 points", star6: "Star, 6 points", "callout-rect": "Speech box", "callout-oval": "Speech bubble", "callout-cloud": "Thought cloud",
     heart: "Heart", lightning: "Lightning",
     // shortcuts
-    keys: [["V", "Select"], ["P", "Pencil"], ["E", "Eraser"], ["B", "Fill"], ["I", "Pick colour"], ["T", "Text"], ["L", "Free select"], ["Z", "Magnifier"],
+    keys: [["V", "Select"], ["P", "Pencil"], ["E", "Eraser"], ["B", "Fill"], ["G", "Gradient"], ["I", "Pick colour"], ["T", "Text"], ["L", "Free select"], ["Z", "Magnifier"],
         ["Space + drag", "Move the view"], ["Ctrl + wheel", "Zoom"], ["Ctrl + 0", "Fit page"], ["Ctrl + Z / Y", "Undo / redo"], ["Ctrl + C / V / D", "Copy / paste / duplicate"],
         ["Ctrl + G", "Group"], ["Ctrl + S", "Save project"], ["PageUp / PageDown", "Previous / next page"], ["Delete", "Delete"], ["Arrows", "Move a little (Shift: more)"], ["Shift while drawing", "Square or circle"], ["Alt while moving", "No snapping"], ["Esc", "Cancel"]]
 }
@@ -86,7 +87,8 @@ const en: Dict = {
 const tr: Dict = {
     mine: "Tasarımlarım", newDesign: "Yeni tasarım", mineNone: "Tasarımların burada kendiliğinden saklanır.", openNow: "Şu an açık", sureDelete: "Silinsin mi?", mineFailed: "Bu tasarım açılamadı.",
     mineStays: "Yalnızca bu cihazda, bu uygulamanın içinde saklanır. Taşımak ya da yedeklemek için Projeyi kaydet düğmesini kullan.", keptDesign: "Önceki tasarımın Tasarımlarım bölümünde.",
-    gradient: "Gradyan", "to-out": "Ortadan dışa", oneColor: "Tek renk", "to-down": "Aşağı doğru", "to-right": "Sağa doğru", "to-down-right": "Sağ alta doğru", "to-up-right": "Sağ üste doğru",
+    gradient: "Gradyan", "to-out": "Dairesel", oneColor: "Tek renk", "to-down": "Düşey", "to-right": "Yatay", "to-down-right": "Çapraz", "to-up-right": "Ters çapraz", noGradient: "Gradyanı kaldır", strength: "Güç",
+    gradientHint: "Renkleri ve yönü seç, sonra sayfada istediğin şeye dokun: şekil, yazı, fotoğraf, çizim ya da grup. Boş bir alana dokunursan orayı doldurur.",
     pageShape: "Sayfa oranı", otherShape: "Başka oran", shapeWrong: "Oranı 9:16 gibi yaz.", hideMenu: "Menüyü gizle",
     ai: "Yapay zekâ", aiTitle: "Yapay zekâyla tasarım yap", aiMake: "Oluştur", aiWorking: "Çalışıyor… durdurmak için bas", aiMade: "Yapay zekâyla yapılanlar", aiNone: "Yapay zekâ tasarımların burada durur.",
     aiExample: "Örneğin: As adlı tenis kulübü için yuvarlak bir rozet",
@@ -151,7 +153,7 @@ const tr: Dict = {
     "Instagram post": "Instagram gönderisi", "Instagram story": "Instagram hikâyesi", "Poster (A4)": "Afiş (A4)", Presentation: "Sunum", Logo: "Logo", "Business card": "Kartvizit",
     "Match day": "Maç günü", "Coffee offer": "Kahve kampanyası", "Big sale": "Büyük indirim", Quote: "Alıntı", "Story: new post": "Hikâye: yeni gönderi", "Story: countdown": "Hikâye: geri sayım",
     "Event poster": "Etkinlik afişi", "Notice poster": "Duyuru afişi", "Price list": "Fiyat listesi", "Title slide": "Sunum kapağı", "Round logo": "Yuvarlak logo",
-    keys: [["V", "Seç"], ["P", "Kalem"], ["E", "Silgi"], ["B", "Boya kovası"], ["I", "Renk al"], ["T", "Yazı"], ["L", "Serbest seç"], ["Z", "Büyüteç"],
+    keys: [["V", "Seç"], ["P", "Kalem"], ["E", "Silgi"], ["B", "Boya kovası"], ["G", "Gradyan"], ["I", "Renk al"], ["T", "Yazı"], ["L", "Serbest seç"], ["Z", "Büyüteç"],
         ["Boşluk + sürükle", "Görünümü kaydır"], ["Ctrl + tekerlek", "Yakınlaştır"], ["Ctrl + 0", "Sayfayı sığdır"], ["Ctrl + Z / Y", "Geri al / yinele"], ["Ctrl + C / V / D", "Kopyala / yapıştır / çoğalt"],
         ["Ctrl + G", "Grupla"], ["Ctrl + S", "Projeyi kaydet"], ["PageUp / PageDown", "Önceki / sonraki sayfa"], ["Delete", "Sil"], ["Oklar", "Biraz kaydır (Shift: daha çok)"], ["Çizerken Shift", "Kare ya da daire"], ["Taşırken Alt", "Hizalama kapalı"], ["Esc", "Vazgeç"]]
 }

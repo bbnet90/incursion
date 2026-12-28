@@ -3,6 +3,8 @@ import type { FabricObject } from "fabric"
 
 export type Direction = "down" | "right" | "down-right" | "up-right" | "out"
 export interface Blend { from: string; to: string; direction: Direction }
+/** A gradient laid over a picture, from 0 (not seen) to 1 (hides the picture, keeps its outline). */
+export interface Tint extends Blend { strength: number }
 export type Background = string | Blend | null
 
 export interface PageGuides { x: number[]; y: number[] }
@@ -26,10 +28,11 @@ export interface Made { id: string; prompt: string; design: Design }
 /** A design in the My designs list. */
 export interface Card { id: string; title: string; width: number; height: number; time: number; picture: string; pages?: number }
 
-export type ToolName = "select" | "lasso" | "erase" | "fill" | "pick" | "text" | "pan" | "zoom" | "draw" | "shape" | "polygon" | "clone" | "heal" | "mask"
+export type ToolName = "select" | "lasso" | "erase" | "fill" | "gradient" | "pick" | "text" | "pan" | "zoom" | "draw" | "shape" | "polygon" | "clone" | "heal" | "mask"
 export interface ToolOptions {
     brush: string; size: number; color1: string; color2: string; opacity: number
     shape: string; outline: boolean; fill: boolean; tolerance: number; eraseAll: boolean
+    blend: Blend
     maskMode: "hide" | "show"; maskSoftness: number
 }
 
@@ -52,5 +55,6 @@ declare module "fabric" {
         boxWidth?: number
         temperature?: number
         sharpness?: number
+        tint?: Tint
     }
 }
