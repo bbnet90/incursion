@@ -92,7 +92,7 @@ const hexOf = (fill: unknown): string => {
     return "#" + rgba(color).slice(0, 3).map(v => v.toString(16).padStart(2, "0")).join("")
 }
 
-export function startUI(editor: Editor, tools: Tools): void {
+export function startUI(editor: Editor, tools: Tools): { back: () => boolean } {
     const state: EditorState = { panel: "templates", type: "png", scale: 1, transparent: false, quality: 92, drawShapes: false, pages: null }
     const live: Live = {}
     let popup: PopupState | null = null, toastTimer: ReturnType<typeof setTimeout> | null = null, thumbs: ThumbCard[] | null = null
@@ -1461,6 +1461,15 @@ export function startUI(editor: Editor, tools: Tools): void {
         pageThumbTask = work().finally(() => { pageThumbTask = null })
     }
 
+    // The back button of the Android app: closes one open thing and answers true. False means nothing was open.
+    function back(): boolean {
+        if (popup) { closePopup(); return true }
+        if ((editor.active as IText | undefined)?.isEditing) { (editor.active as IText).exitEditing(); return true }
+        if (tools.crop || tools.points || tools.name !== "select" || editor.active) { tools.cancel(); return true }
+        if (state.panel && matchMedia("(max-width: 720px)").matches) { showPanel(null); return true }
+        return false
+    }
+
     // ---- keyboard, drop, paste ----
     const typing = (e: Event) => (editor.active as IText | undefined)?.isEditing || (e.target as Element).matches?.("input, select, textarea")
     addEventListener("keydown", e => {
@@ -1801,10 +1810,25 @@ export function startUI(editor: Editor, tools: Tools): void {
     drawAll()
     setTheme(theme === "dark" ? "dark" : "light")
     drawBar()
-    addEventListener("visibilitychange", () => { if (document.hidden && saving) keepDesign().catch(() => {}) })
+    // On a phone the keyboard takes half the screen: fold the menu away so the page stays readable while writing.
+    // Only once the keyboard is there (the window got lower): folding during the tap itself takes the focus and stops it from opening.
+    let height = innerHeight
+    addEventListener("resize", () => {
+        const lower = innerHeight < height - 120
+        height = innerHeight
+        if (lower && state.panel && (editor.active as IText | undefined)?.isEditing) foldOnPhone()
+    })
+    // A phone may end a hidden app at any moment, so text that is still being written is kept too.
+    addEventListener("visibilitychange", () => {
+        if (!document.hidden) return
+        const text = editor.active as IText | undefined
+        if (text?.isEditing && text.text.trim()) text.exitEditing()
+        if (saving) keepDesign().catch(() => {})
+    })
     loadStoredFonts().catch(() => {})
         .then(() => { if (state.panel === "text") drawPanel(); return listDesigns() }).then(list => { mine = [...mine, ...list.filter(card => !mine.some(m => m.id === card.id))]; refreshMine() }).catch(() => {})
         .then(lastDesign).then(async ({ id, project }) => {
             if ((project?.objects?.length || (Array.isArray(project?.more) && project.more.length > 0)) && !editor.objects.length) { await openData(project, id ?? newId()); toast(t("restored")) }
         }).catch(() => {}).finally(() => { document.documentElement.dataset.ready = "true" })
+    return { back }
 }

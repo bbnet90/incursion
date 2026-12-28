@@ -2107,3 +2107,40 @@ test("spot healing keeps the texture of the surroundings", async () => {
     assert.ok(texture > 8, String(texture)) // the grain itself has about 11.5, a flat patch 0
     clean()
 })
+
+test("the back button of the Android app closes one thing at a time", async () => {
+    await page.setViewportSize({ width: 400, height: 780 })
+    const back = () => run(() => studio.back())
+    await run(() => { studio.editor.add(studio.editor.text("Hi", { left: 100, top: 100, width: 300 })) })
+    await page.locator("#top .main").click()
+    assert.equal(await back(), true)
+    assert.equal(await page.locator(".pop").count(), 0)
+    await run(() => studio.editor.active.enterEditing())
+    assert.equal(await back(), true)
+    assert.equal(await run(() => studio.editor.active.isEditing), false)
+    assert.equal(await back(), true)
+    assert.equal(await run(() => studio.editor.active ?? null), null)
+    for (let i = 0; i < 3 && await back(); i++);
+    assert.equal(await page.locator("#panel").isVisible(), false)
+    assert.equal(await back(), false)
+    clean()
+})
+
+test("on a phone, writing folds the menu and hiding the app keeps the words", async () => {
+    await page.setViewportSize({ width: 400, height: 780 })
+    await run(() => { studio.editor.add(studio.editor.text("Hi", { left: 100, top: 100, width: 300 })) })
+    if (!await page.locator("#panel").isVisible()) await page.locator("#rail button").nth(2).click()
+    assert.equal(await page.locator("#panel").isVisible(), true)
+    await run(() => { studio.editor.active.enterEditing(); studio.editor.active.selectAll() })
+    assert.equal(await page.locator("#panel").isVisible(), true) // folding now would keep the keyboard shut
+    await page.setViewportSize({ width: 400, height: 460 })
+    await page.waitForFunction(() => !document.getElementById("panel").checkVisibility())
+    assert.equal(await run(() => studio.editor.active.isEditing), true)
+    await page.keyboard.type("Merhaba")
+    await run(() => { Object.defineProperty(document, "hidden", { value: true, configurable: true }); document.dispatchEvent(new Event("visibilitychange", { bubbles: true })) })
+    await page.waitForTimeout(500)
+    await page.reload()
+    await page.waitForFunction(() => document.documentElement.dataset.ready === "true")
+    assert.equal(await run(() => studio.editor.objects.at(-1)?.text), "Merhaba")
+    clean()
+})

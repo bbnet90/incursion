@@ -4,11 +4,11 @@ import { startUI } from "./ui.ts"
 
 declare global {
     interface Window {
-        studio?: { editor: Editor; tools: Tools; version: string }
+        studio?: { editor: Editor; tools: Tools; version: string; back: () => boolean }
     }
 }
 
 const editor = new Editor(document.getElementById("canvas") as HTMLCanvasElement, document.getElementById("holder")!)
 const tools = new Tools(editor)
-startUI(editor, tools)
-window.studio = { editor, tools, version: VERSION }
+const { back } = startUI(editor, tools)
+window.studio = { editor, tools, version: VERSION, back }
