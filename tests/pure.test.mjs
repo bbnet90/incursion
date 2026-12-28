@@ -118,3 +118,21 @@ test("both languages have the same words", async () => {
     setLanguage("tr"); assert.equal(t("saved", "a.png"), "Kaydedildi: a.png")
     setLanguage("nope"); assert.equal(t("undo"), "Geri al")
 })
+
+test("AI answers are checked before they are used", async () => {
+    const { parseDesign } = await import("../src/ai.js")
+    const d = parseDesign('<think>{no}</think>Sure!\n```json\n' + JSON.stringify({
+        name: "Badge", width: 99999, height: 600, background: "url(http://x)", items: [
+            { type: "shape", id: "oval", x: 0, y: 0, w: 100, h: 100, fill: "#ff0000" },
+            { type: "shape", id: "dragon", x: 0, y: 0, w: 100, h: 100, fill: "#ff0000" },
+            { type: "shape", id: "line", x: 0, y: 0, w: 100, h: 0, fill: "#00ff00" },
+            { type: "shape", id: "rect", x: 0, y: 0, w: 100, h: 100, fill: "javascript:1" },
+            { type: "text", content: "Hi\\nyou", x: "20", y: 5, w: 200, h: 80, fill: "#fff", font: "Wingdings", align: "middle" },
+            { type: "text", content: " ", x: 0, y: 0, w: 200, h: 80 }, null, 7
+        ]
+    }) + "\n```")
+    assert.deepEqual([d.width, d.height, d.background, d.items.length], [1200, 600, null, 3])
+    assert.deepEqual([d.items[1].stroke, d.items[1].fill, d.items[1].strokeWidth], ["#00ff00", null, 6])
+    assert.deepEqual([d.items[2].content, d.items[2].x, d.items[2].font, d.items[2].align], ["Hi\nyou", 20, "Poppins", "left"])
+    for (const bad of ["", "no", "{}", '{"items":[]}', '{"items":[{"type":"image","src":"http://x"}]}', null]) assert.throws(() => parseDesign(bad), /answer/)
+})

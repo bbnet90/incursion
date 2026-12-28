@@ -1,5 +1,13 @@
 // All words on the screen. English first; other languages fall back to it.
 const en = {
+    ai: "AI", aiTitle: "Make a design with AI", aiMake: "Make it", aiWorking: "Working… press to stop", aiMade: "Made with AI", aiNone: "Your AI designs will be kept here.",
+    aiExample: "For example: a round badge for a tennis club called Ace",
+    aiAbout: "Describe a small design and the AI builds it from text and shapes. You can change every part.", aiGetKey: "You need your own OpenRouter key. You can make one for free at openrouter.ai/keys.",
+    aiKey: "OpenRouter key", aiSaveKey: "Save key", aiKeyStays: "The key is kept only on this device. It is never put in your projects or pictures.",
+    aiPrivate: "Only your sentence is sent, not your page. Free models may keep it, so leave out private information.",
+    aiPlaced: "To change its parts, press Ungroup.", aiSettings: "AI settings", aiModel: "AI model", aiForget: "Remove key",
+    aiKeyWrong: "OpenRouter did not accept the key. Remove it below and paste it again.", aiCredit: "There is not enough credit on your OpenRouter account.", aiOffline: "No connection to OpenRouter. Check your internet.",
+    aiAnswer: "The AI's answer could not be used. Try again or describe it differently.", aiSlow: "The AI took too long. Try again or choose the other model.", aiBusy: "The AI is busy or your free limit is used up. Try again later.",
     appName: "Design Studio", untitled: "Untitled design",
     templates: "Templates", text: "Text", photos: "Photos", shapes: "Shapes", draw: "Draw", layers: "Layers", page: "Page",
     undo: "Undo", redo: "Redo", zoomIn: "Zoom in", zoomOut: "Zoom out", fit: "Fit page to window", dark: "Dark mode", light: "Light mode", help: "Shortcuts",
@@ -57,6 +65,14 @@ const en = {
 }
 
 const tr = {
+    ai: "Yapay zekâ", aiTitle: "Yapay zekâyla tasarım yap", aiMake: "Oluştur", aiWorking: "Çalışıyor… durdurmak için bas", aiMade: "Yapay zekâyla yapılanlar", aiNone: "Yapay zekâ tasarımların burada durur.",
+    aiExample: "Örneğin: As adlı tenis kulübü için yuvarlak bir rozet",
+    aiAbout: "Küçük bir tasarımı anlat, yapay zekâ yazı ve şekillerle kursun. Her parçasını değiştirebilirsin.", aiGetKey: "Kendi OpenRouter anahtarın gerekir. openrouter.ai/keys adresinde ücretsiz oluşturabilirsin.",
+    aiKey: "OpenRouter anahtarı", aiSaveKey: "Anahtarı kaydet", aiKeyStays: "Anahtar yalnızca bu cihazda kalır. Projelerine ve resimlerine eklenmez.",
+    aiPrivate: "Yalnızca yazdığın cümle gönderilir, sayfan gönderilmez. Ücretsiz modeller bunu saklayabilir, özel bilgi yazma.",
+    aiPlaced: "Parçalarını değiştirmek için Grubu çöz düğmesine bas.", aiSettings: "Yapay zekâ ayarları", aiModel: "Yapay zekâ modeli", aiForget: "Anahtarı kaldır",
+    aiKeyWrong: "OpenRouter anahtarı kabul etmedi. Aşağıdan kaldırıp yeniden yapıştır.", aiCredit: "OpenRouter hesabında yeterli bakiye yok.", aiOffline: "OpenRouter'a bağlanılamadı. İnternetini denetle.",
+    aiAnswer: "Yapay zekânın yanıtı kullanılamadı. Yeniden dene ya da başka türlü anlat.", aiSlow: "Yapay zekâ çok uzun sürdü. Yeniden dene ya da öbür modeli seç.", aiBusy: "Yapay zekâ meşgul ya da ücretsiz sınırın doldu. Daha sonra yeniden dene.",
     appName: "Tasarım Atölyesi", untitled: "Adsız tasarım",
     templates: "Şablonlar", text: "Yazı", photos: "Fotoğraf", shapes: "Şekiller", draw: "Çizim", layers: "Katmanlar", page: "Sayfa",
     undo: "Geri al", redo: "Yinele", zoomIn: "Yakınlaştır", zoomOut: "Uzaklaştır", fit: "Sayfayı pencereye sığdır", dark: "Koyu görünüm", light: "Açık görünüm", help: "Kısayollar",

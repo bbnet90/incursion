@@ -70,6 +70,7 @@ import i_align_center_horizontal from "lucide-static/icons/align-center-horizont
 import i_align_end_horizontal from "lucide-static/icons/align-end-horizontal.svg"
 import i_pentagon from "lucide-static/icons/pentagon.svg"
 import i_clipboard from "lucide-static/icons/clipboard.svg"
+import i_sparkles from "lucide-static/icons/sparkles.svg"
 
 // Lucide icons, ISC licence.
 const ICONS = {
@@ -145,6 +146,7 @@ const ICONS = {
     "align-end-horizontal": i_align_end_horizontal,
     "pentagon": i_pentagon,
     "clipboard": i_clipboard,
+    "sparkles": i_sparkles,
 }
 
 export const icon = name => ICONS[name].replace(/<!--.*?-->/s, "").replace("<svg", '<svg aria-hidden="true"')

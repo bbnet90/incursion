@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Design Studio as a normal Linux window: the same page inside GTK and WebKit. No server, no network."""
+"""Design Studio as a normal Linux window: the same page inside GTK and WebKit. No server. Only the AI menu uses the network."""
 import base64
 import json
 import sys

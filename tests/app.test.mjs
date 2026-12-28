@@ -380,6 +380,83 @@ test("space bar while cropping does not let the photo slip away", async () => {
     clean()
 })
 
+// A pretend OpenRouter: the tests never contact the real one.
+const DESIGN = { name: "Ace badge", width: 1000, height: 500, background: "#123c2f", items: [
+    { type: "shape", id: "oval", x: 50, y: 50, w: 400, h: 400, fill: "#d9f24b" },
+    { type: "text", content: "ACE CLUB", x: 480, y: 150, w: 470, h: 200, fill: "#ffffff", font: "Bebas Neue", align: "center" }
+] }
+async function fakeAI(answer) {
+    const asked = []
+    await page.route("https://openrouter.ai/**", async route => {
+        asked.push({ key: route.request().headers().authorization, body: route.request().postDataJSON() })
+        await answer(route)
+    })
+    return asked
+}
+const answerWith = (design, status = 200) => route => route.fulfill({ status, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify(status === 200 ? { choices: [{ message: { content: JSON.stringify(design) } }] } : { error: { code: status } }) })
+const real = () => errors.filter(e => !e.startsWith("network: https://openrouter.ai") && !/status of 4|Cross-Origin|NetworkError/.test(e))
+async function saveKey() {
+    await page.locator("#rail button", { hasText: "AI" }).click()
+    await page.getByLabel("OpenRouter key").fill("sk-or-test")
+    await page.getByRole("button", { name: "Save key" }).click()
+}
+
+test("AI: make a design, keep it, place it, ungroup it", async () => {
+    const asked = await fakeAI(answerWith(DESIGN))
+    await saveKey()
+    assert.equal(asked.length, 0, "nothing is sent before asking")
+    await page.locator("#panel textarea").fill("a tennis badge")
+    await page.locator("#panel textarea").press("Enter")
+    await page.locator(".made img[src^=data]").waitFor()
+    assert.equal(asked[0].key, "Bearer sk-or-test")
+    assert.deepEqual(asked[0].body.messages.map(m => m.role), ["system", "user"])
+    assert.equal(asked[0].body.messages[1].content, "a tennis badge")
+    assert.equal((await objects()).length, 0, "the page is not touched yet")
+    await page.locator(".made .photo").click()
+    await page.waitForTimeout(200)
+    let list = await objects()
+    assert.deepEqual([list.length, list[0].kind, list[0].name], [1, "group", "Ace badge"])
+    const box = await run(() => { const r = studio.editor.objects[0].getBoundingRect(); return [r.left, r.top, r.width, r.height] })
+    near(box, [162, 351, 756, 378])
+    await page.locator("#bar").getByRole("button", { name: "Ungroup" }).click()
+    list = await objects()
+    assert.deepEqual(list.map(o => o.kind), ["shape", "shape", "text"])
+    const text = await run(() => { const o = studio.editor.objects[2]; return [o.text, o.getScaledWidth() <= 470 * .756 + 3, o.getScaledHeight() <= 200 * .756 + 3, o.getScaledHeight() > 100 * .756] })
+    assert.deepEqual(text, ["ACE CLUB", true, true, true])
+    assert.ok(!(await run(() => JSON.stringify(studio.editor.project()))).includes("sk-or-test"), "the key is not in the project")
+    await page.waitForTimeout(300)
+    await page.reload()
+    await page.waitForSelector("html[data-ready]")
+    await page.locator("#rail button", { hasText: "AI" }).click()
+    await page.locator(".made img[src^=data]").waitFor()
+    await page.locator(".made .photo").dragTo(page.locator("#holder"), { targetPosition: { x: 200, y: 200 } })
+    await page.waitForTimeout(300)
+    assert.equal((await objects()).filter(o => o.kind === "group").length, 1)
+    await page.locator(".made .icon").click()
+    assert.equal(await page.locator(".made").count(), 0)
+    assert.deepEqual(real(), [])
+})
+
+test("AI: problems are explained, and it can be stopped and removed", async () => {
+    let next = answerWith(null, 401)
+    await fakeAI(route => next(route))
+    await saveKey()
+    const ask = async () => { await page.locator("#panel textarea").fill("x"); await page.getByRole("button", { name: "Make it" }).click() }
+    for (const [reply, message] of [[answerWith(null, 401), /did not accept the key/], [answerWith(null, 402), /credit/], [answerWith(null, 429), /busy/], [answerWith({ items: [] }), /could not be used/], [r => r.abort(), /No connection/]]) {
+        next = reply
+        await ask()
+        await page.locator("#toast", { hasText: message }).waitFor({ timeout: 5000 })
+    }
+    next = () => {}
+    await ask()
+    await page.getByRole("button", { name: /press to stop/ }).click()
+    await page.getByRole("button", { name: "Make it" }).waitFor()
+    await page.getByRole("button", { name: "Remove key" }).click()
+    assert.equal(await run(() => localStorage.getItem("openrouter-key")), null)
+    assert.equal(await page.getByLabel("OpenRouter key").inputValue(), "")
+    assert.deepEqual(real(), [])
+})
+
 test("text: add, type, style, resize, and the panel bar follows", async () => {
     await panel("Text")
     await page.getByRole("button", { name: "Add a heading" }).click()
@@ -469,7 +546,7 @@ test("Turkish: every word is translated, and the choice is remembered", async ()
     assert.equal(await page.title(), "Tasarım Atölyesi")
     await page.reload()
     await page.waitForSelector("html[data-ready]")
-    assert.deepEqual((await page.locator("#rail button").allTextContents()).map(s => s.trim()), ["Şablonlar", "Yazı", "Fotoğraf", "Şekiller", "Çizim", "Katmanlar", "Sayfa"])
+    assert.deepEqual((await page.locator("#rail button").allTextContents()).map(s => s.trim()), ["Şablonlar", "Yazı", "Fotoğraf", "Şekiller", "Çizim", "Katmanlar", "Yapay zekâ", "Sayfa"])
     assert.equal(await page.locator(".card span").first().textContent(), "Maç günü")
     await page.locator("#top .main").click()
     assert.doesNotMatch(await page.locator(".pop").textContent(), /false|undefined|null/)

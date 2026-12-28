@@ -23,4 +23,7 @@ async function run(mode, action) {
 }
 
 export const saveDraft = project => run("readwrite", store => store.put(project, "last"))
+// Designs made with AI, newest first
+export const saveMade = list => run("readwrite", store => store.put(list, "ai"))
+export const loadMade = () => run("readonly", store => store.get("ai"))
 export const loadDraft = () => run("readonly", store => store.get("last"))

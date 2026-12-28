@@ -5,7 +5,8 @@ import { language, setLanguage, t } from "./i18n.js"
 import { icon } from "./icons.js"
 import { SHAPES, shapePath } from "./shapes.js"
 import { fitRect } from "./snap.js"
-import { loadDraft, saveDraft } from "./store.js"
+import { loadDraft, loadMade, saveDraft, saveMade } from "./store.js"
+import { AI_MODELS, askDesign } from "./ai.js"
 import { DESIGNS, SIZES } from "./templates.js"
 import { BRUSHES, rgba } from "./tools.js"
 
@@ -109,6 +110,97 @@ export function startUI(editor, tools) {
         return new Path(shapePath(row.id, row.w, row.h), {
             left: row.x, top: row.y, kind: "shape", shapeId: row.id, name: row.id, fill: row.fill ?? "transparent",
             stroke: row.stroke ?? null, strokeWidth: row.strokeWidth ?? 0, strokeLineJoin: "round", strokeLineCap: "round", angle: row.angle ?? 0
+        })
+    }
+
+    // The text as large as its box allows, in the middle of the box from top to bottom.
+    function boxText(row) {
+        const make = size => designObject({ ...row, size })
+        const fits = o => o.width <= row.width + 1 && o.height <= row.h
+        let low = 6, high = Math.max(7, row.h)
+        while (high - low > 1) {
+            const size = (low + high) / 2
+            if (fits(make(size))) low = size
+            else high = size
+        }
+        const o = make(Math.floor(low))
+        o.set({ top: row.y + Math.max(0, (row.h - o.height) / 2) })
+        return o
+    }
+
+    // ---- designs made with AI ----
+    const ai = { key: "", model: AI_MODELS[0][0], prompt: "", made: [], busy: null, pictures: new Map() }
+
+    const remember = (name, value) => { try { value ? localStorage.setItem(name, value) : localStorage.removeItem(name) } catch { /* private window */ } }
+
+    async function madeObjects(design) {
+        await Promise.all([...new Set(design.items.map(i => i.font).filter(Boolean))].map(f => fontReady(f)))
+        const items = design.items.map(row => row.type === "text" ? boxText(row) : designObject(row))
+        if (design.background) items.unshift(designObject({ type: "shape", id: "rect", x: 0, y: 0, w: design.width, h: design.height, fill: design.background }))
+        return items
+    }
+
+    async function madePicture(row) {
+        if (!ai.pictures.has(row.id)) {
+            const { width, height } = row.design, s = 300 / Math.max(width, height), el = document.createElement("canvas")
+            el.width = Math.max(1, width * s)
+            el.height = Math.max(1, height * s)
+            const g = el.getContext("2d")
+            g.scale(s, s)
+            for (const o of await madeObjects(row.design)) o.render(g)
+            ai.pictures.set(row.id, el.toDataURL())
+        }
+        return ai.pictures.get(row.id)
+    }
+
+    // On the page it is one group: it moves as one, and Ungroup gives every part back.
+    async function placeMade(row, at = null) {
+        const mine = generation, { design } = row, items = await madeObjects(design)
+        if (mine !== generation) return
+        tools.use("select")
+        const group = new Group(items, { kind: "group", name: design.name || t("ai") })
+        const s = Math.min(editor.page.width / group.width, editor.page.height / group.height) * .7
+        group.set({ scaleX: s, scaleY: s })
+        editor.centre(group)
+        if (at) group.set({ left: group.left + at.x - editor.page.width / 2, top: group.top + at.y - editor.page.height / 2 })
+        group.setCoords()
+        editor.add(group)
+        toast(t("aiPlaced"))
+    }
+
+    async function makeDesign() {
+        const prompt = ai.prompt.trim()
+        if (!prompt || ai.busy) return
+        const stop = ai.busy = new AbortController(), timer = setTimeout(() => stop.abort("slow"), 180000)
+        refreshAI()
+        try {
+            const design = await askDesign({ key: ai.key, model: ai.model, prompt, signal: stop.signal })
+            ai.made = [{ id: crypto.randomUUID?.() ?? String(Date.now()), prompt, design }, ...ai.made].slice(0, 60)
+            await saveMade(ai.made).catch(() => toast(t("storageFailed")))
+        } catch (error) {
+            const code = stop.signal.aborted ? stop.signal.reason === "slow" ? "slow" : null : error.message
+            if (code) toast(t({ key: "aiKeyWrong", credit: "aiCredit", offline: "aiOffline", answer: "aiAnswer", slow: "aiSlow" }[code] ?? "aiBusy"))
+        } finally {
+            clearTimeout(timer)
+            ai.busy = null
+            refreshAI()
+        }
+    }
+
+    const refreshAI = () => { if (state.panel === "ai") drawPanel() }
+
+    function madeCards() {
+        return ai.made.map(row => {
+            const image = h("img", { alt: "" })
+            madePicture(row).then(src => { image.src = src }).catch(() => {})
+            return h("div", { class: "made" },
+                h("button", { class: "photo", type: "button", title: row.prompt, "aria-label": row.design.name || row.prompt, draggable: "true",
+                    ondragstart: e => e.dataTransfer.setData("text/x-made", row.id), onclick: () => placeMade(row) }, image),
+                button("x", t("remove"), async () => {
+                    ai.made = ai.made.filter(r => r !== row)
+                    refreshAI()
+                    await saveMade(ai.made).catch(() => {})
+                }))
         })
     }
 
@@ -347,7 +439,7 @@ export function startUI(editor, tools) {
     }
 
     // ---- left side ----
-    const PANELS = [["templates", "layout-template"], ["text", "type"], ["photos", "image"], ["shapes", "shapes"], ["draw", "brush"], ["layers", "layers"], ["page", "file"]]
+    const PANELS = [["templates", "layout-template"], ["text", "type"], ["photos", "image"], ["shapes", "shapes"], ["draw", "brush"], ["layers", "layers"], ["ai", "sparkles"], ["page", "file"]]
 
     function drawRail() {
         $("rail").replaceChildren(...PANELS.map(([id, name]) => h("button", { type: "button", "aria-pressed": String(state.panel === id), onclick: () => showPanel(state.panel === id ? null : id) }, svg(name), t(id))))
@@ -428,6 +520,30 @@ export function startUI(editor, tools) {
                 tools.name === "erase" && h("p", { class: "hint" }, t("eraseAllHint")),
                 tools.name === "fill" && slider(t("tolerance"), o.tolerance, 0, 150, 5, v => { o.tolerance = v }),
                 ...colorPart(), h("p", { class: "hint" }, t("rightClick"))
+            ]
+        },
+        ai: () => {
+            if (!ai.key) {
+                const field = h("input", { type: "password", autocomplete: "off", placeholder: "sk-or-…", "aria-label": t("aiKey"), required: true })
+                return [
+                    h("h2", {}, t("aiTitle")), h("p", { class: "hint" }, t("aiAbout")), h("p", { class: "hint" }, t("aiGetKey")),
+                    h("form", { class: "stack", onsubmit: e => { e.preventDefault(); ai.key = field.value.trim(); remember("openrouter-key", ai.key); drawPanel() } }, field, h("button", { class: "main wide", type: "submit" }, t("aiSaveKey"))),
+                    h("p", { class: "hint" }, t("aiKeyStays")),
+                    ai.made.length > 0 && h("h2", {}, t("aiMade")), h("div", { class: "grid" }, madeCards())
+                ]
+            }
+            const words = h("textarea", { rows: 3, maxlength: 1000, placeholder: t("aiExample"), "aria-label": t("aiTitle"), value: ai.prompt, oninput: e => { ai.prompt = e.target.value },
+                onkeydown: e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); makeDesign() } } })
+            return [
+                h("h2", {}, t("aiTitle")),
+                h("form", { class: "stack", onsubmit: e => { e.preventDefault(); makeDesign() } }, words,
+                    ai.busy ? h("button", { class: "plain wide", type: "button", onclick: () => ai.busy?.abort() }, h("span", { class: "spin" }), t("aiWorking")) : h("button", { class: "main wide", type: "submit" }, svg("sparkles"), t("aiMake"))),
+                h("p", { class: "hint" }, t("aiPrivate")),
+                h("h2", {}, t("aiMade")),
+                ai.made.length ? h("div", { class: "grid" }, madeCards()) : h("p", { class: "hint" }, t("aiNone")),
+                h("h2", {}, t("aiSettings")),
+                h("select", { class: "wide", "aria-label": t("aiModel"), onchange: e => { ai.model = e.target.value; remember("ai-model", ai.model) } }, AI_MODELS.map(([id, name]) => h("option", { value: id, selected: id === ai.model }, name))),
+                h("button", { class: "plain wide", type: "button", style: "margin-top:8px", onclick: () => { ai.busy?.abort(); ai.key = ""; remember("openrouter-key", ""); drawPanel() } }, t("aiForget"))
             ]
         },
         layers: () => [
@@ -690,15 +806,17 @@ export function startUI(editor, tools) {
     const hasFiles = e => e.dataTransfer?.types.includes("Files")
     addEventListener("dragenter", e => { if (hasFiles(e)) { depth++; $("drop").hidden = false } })
     addEventListener("dragleave", e => { if (hasFiles(e) && --depth <= 0) { depth = 0; $("drop").hidden = true } })
-    addEventListener("dragover", e => { if (hasFiles(e) || e.dataTransfer?.types.includes("text/x-shape")) e.preventDefault() })
+    addEventListener("dragover", e => { if (hasFiles(e) || ["text/x-shape", "text/x-made"].some(type => e.dataTransfer?.types.includes(type))) e.preventDefault() })
     addEventListener("drop", e => {
         depth = 0
         $("drop").hidden = true
         const id = e.dataTransfer.getData("text/x-shape"), files = [...e.dataTransfer.files]
-        if (!id && !files.length) return
+        const made = ai.made.find(row => row.id === e.dataTransfer.getData("text/x-made"))
+        if (!id && !made && !files.length) return
         e.preventDefault()
         const at = $("holder").contains(e.target) ? editor.canvas.getScenePoint(e) : null
         if (id) return at && addShape(id, at)
+        if (made) return at && placeMade(made, at)
         const project = files.find(f => f.name.endsWith(".json"))
         if (project) openProject(project)
         else addPhotos(files, at)
@@ -724,6 +842,11 @@ export function startUI(editor, tools) {
     editor.addEventListener("hint", e => toast(t(e.detail.key)))
 
     // ---- start ----
+    try {
+        ai.key = localStorage.getItem("openrouter-key") ?? ""
+        ai.model = AI_MODELS.find(m => m[0] === localStorage.getItem("ai-model"))?.[0] ?? ai.model
+    } catch { /* private window */ }
+    loadMade().then(list => { if (Array.isArray(list)) { ai.made = [...ai.made, ...list]; refreshAI() } }).catch(() => {})
     let theme = null
     try { theme = localStorage.getItem("theme") } catch { /* private window */ }
     try { setLanguage(localStorage.getItem("language")) } catch { /* private window */ }
