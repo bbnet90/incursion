@@ -38,11 +38,11 @@ interface AIState { key: string; model: string; prompt: string; made: Made[]; bu
 interface CanvasWithTransform { _currentTransform?: unknown }
 interface NativeHandler { postMessage(message: string): void }
 interface NativeWindow { webkit?: { messageHandlers?: { save?: NativeHandler; copy?: NativeHandler } } }
-interface TopFn { undo: HTMLButtonElement; redo: HTMLButtonElement }
-interface SaveFn { warned?: boolean }
-interface ThumbsFn { started?: boolean }
-interface BarFn { uid?: string; language?: string }
-interface ViewFn { out?: HTMLOutputElement }
+/** Parts of the screen that change without being drawn again, and what was drawn last. */
+interface Live {
+    undo?: HTMLButtonElement; redo?: HTMLButtonElement; zoom?: HTMLOutputElement
+    barFor?: string; barLanguage?: string; thumbsStarted?: boolean; warned?: boolean
+}
 interface EditorState { panel: string | null; type: string; scale: number; transparent: boolean; quality: number; drawShapes: boolean }
 
 const PALETTE = ["#000000", "#5f6368", "#b3261e", "#e4572e", "#f5a524", "#ffd21f", "#2e9e5b", "#0b7a5c", "#1677c9", "#1d2a44",
@@ -79,6 +79,7 @@ const hexOf = (fill: unknown): string => {
 
 export function startUI(editor: Editor, tools: Tools): void {
     const state: EditorState = { panel: "templates", type: "png", scale: 1, transparent: false, quality: 92, drawShapes: false }
+    const live: Live = {}
     let popup: PopupState | null = null, toastTimer: ReturnType<typeof setTimeout> | null = null, thumbs: ThumbCard[] | null = null
     let generation = 0 // changes with every new design, so late photos do not land on it
     let designId = newId() // where this design is kept in My designs
@@ -340,13 +341,13 @@ export function startUI(editor: Editor, tools: Tools): void {
             undo, redo, title, help,
             h("button", { class: "icon", type: "button", title: language() === "en" ? "Türkçe" : "English", "aria-label": language() === "en" ? "Türkçe" : "English", onclick: () => changeLanguage(language() === "en" ? "tr" : "en") }, svg("languages"), language() === "en" ? "TR" : "EN"),
             button(dark ? "sun" : "moon", t(dark ? "light" : "dark"), () => setTheme(dark ? "light" : "dark")), down)
-        Object.assign(drawTop, { undo, redo })
+        Object.assign(live, { undo, redo })
         history()
     }
 
     function history() {
-        (drawTop as unknown as TopFn).undo.disabled = !editor.canUndo
-        ;(drawTop as unknown as TopFn).redo.disabled = !editor.canRedo
+        live.undo!.disabled = !editor.canUndo
+        live.redo!.disabled = !editor.canRedo
     }
 
     function changeLanguage(code: string) {
@@ -484,7 +485,7 @@ export function startUI(editor: Editor, tools: Tools): void {
         saving = setTimeout(() => {
             // Not in the middle of a movement
             if ((editor.canvas as CanvasWithTransform)._currentTransform) return saveSoon()
-            keepDesign().catch(() => { if (!(saveSoon as unknown as SaveFn).warned) { (saveSoon as unknown as SaveFn).warned = true; toast(t("storageFailed")) } })
+            keepDesign().catch(() => { if (!live.warned) { live.warned = true; toast(t("storageFailed")) } })
         }, 800)
     }
 
@@ -754,7 +755,7 @@ export function startUI(editor: Editor, tools: Tools): void {
             const image = h("img", { alt: "" })
             return h("button", { class: "card", type: "button", onclick: () => useDesign(design) }, image, h("span", {}, t(design.name))) as ThumbCard
         })
-        if (!(thumbnails as unknown as ThumbsFn).started) { (thumbnails as unknown as ThumbsFn).started = true; paintThumbs() }
+        if (!live.thumbsStarted) { live.thumbsStarted = true; paintThumbs() }
         return thumbs
     }
 
@@ -831,9 +832,9 @@ export function startUI(editor: Editor, tools: Tools): void {
     function drawBar() {
         const bar = $("bar")!, o = editor.active
         // Keep the control that is being used: a slider or colour window must not disappear.
-        if (bar.contains(document.activeElement) && document.activeElement!.matches("input, select") && (drawBar as unknown as BarFn).language === language() && (drawBar as unknown as BarFn).uid === (o?.uid ?? "many") && o) return
-        ;(drawBar as unknown as BarFn).uid = o?.uid ?? "many"
-        ;(drawBar as unknown as BarFn).language = language()
+        if (bar.contains(document.activeElement) && document.activeElement!.matches("input, select") && live.barLanguage === language() && live.barFor === (o?.uid ?? "many") && o) return
+        live.barFor = o?.uid ?? "many"
+        live.barLanguage = language()
         const gap = () => h("span", { class: "gap" })
         if (tools.crop) {
             bar.replaceChildren(h("button", { class: "main", type: "button", onclick: () => tools.applyCrop() }, svg("check"), t("done")), h("button", { class: "icon", type: "button", onclick: () => tools.cancelCrop() }, t("cancel")), gap(),
@@ -913,7 +914,7 @@ export function startUI(editor: Editor, tools: Tools): void {
         const out = h("output", {}, Math.round(editor.zoom * 100) + "%")
         const mode = (id: ToolName, name: string) => button(name, t(id), () => tools.use(id), { "aria-pressed": String(tools.name === id) })
         $("view")!.replaceChildren(mode("select", "mouse-pointer-2"), mode("pan", "hand"), h("span", { class: "gap" }), button("zoom-out", t("zoomOut"), () => editor.zoomTo(editor.zoom / 1.25)), out, button("zoom-in", t("zoomIn"), () => editor.zoomTo(editor.zoom * 1.25)), button("maximize", t("fit"), () => editor.fit()))
-        ;(drawView as unknown as ViewFn).out = out
+        live.zoom = out
     }
 
     // ---- keyboard, drop, paste ----
@@ -991,7 +992,7 @@ export function startUI(editor: Editor, tools: Tools): void {
         saveSoon()
         if ((e as CustomEvent<{ restored?: boolean }>).detail?.restored) { closePopup(); drawBar(); if (state.panel === "page") drawPanel() }
     })
-    editor.addEventListener("view", () => { if ((drawView as unknown as ViewFn).out) (drawView as unknown as ViewFn).out!.textContent = Math.round(editor.zoom * 100) + "%" })
+    editor.addEventListener("view", () => { if (live.zoom) live.zoom.textContent = Math.round(editor.zoom * 100) + "%" })
     editor.addEventListener("tool", () => { closePopup(); drawBar(); drawView(); if (["draw", "shapes"].includes(state.panel!)) drawPanel() })
     editor.addEventListener("options", () => { if (["draw", "shapes"].includes(state.panel!)) drawPanel() })
     editor.addEventListener("crop", () => { closePopup(); drawBar() })
