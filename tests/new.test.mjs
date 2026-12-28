@@ -378,3 +378,21 @@ test("a drawn stroke in a group stays sharp, and changes after zooming show at o
     assert.ok(info.stroke >= info.zoom * .99, `${info.stroke} ${info.zoom}`)
     clean()
 })
+
+test("space and drag moves the view, also after a button or a slider was used", async () => {
+    const view = () => run(() => studio.editor.canvas.viewportTransform.slice(4).map(Math.round))
+    for (const focus of ["body", "#rail button", "#panel input[type=range]"]) {
+        if (focus.startsWith("#panel")) await panel("Draw")
+        await use("select")
+        await run(f => { document.activeElement?.blur(); if (f !== "body") document.querySelector(f).focus() }, focus)
+        const [x, y] = await at(500, 500), before = await view()
+        await page.mouse.move(x, y)
+        await page.keyboard.down("Space")
+        await page.mouse.down(); await page.mouse.move(x + 60, y + 30, { steps: 4 }); await page.mouse.up()
+        await page.keyboard.up("Space")
+        const after = await view()
+        assert.deepEqual([after[0] - before[0], after[1] - before[1]], [60, 30], focus)
+        assert.equal(await run(() => studio.tools.handPan), false)
+    }
+    clean()
+})

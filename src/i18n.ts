@@ -84,7 +84,7 @@ const en: Dict = {
     // shortcuts
     keys: [["Q or V", "Select"], ["D or P", "Pencil"], ["E", "Eraser"], ["B", "Fill"], ["G", "Gradient"], ["C or I", "Pick colour"], ["T", "Text"], ["A or L", "Free select"], ["Z", "Magnifier"],
         ["Space + drag", "Move the view"], ["Ctrl + wheel", "Zoom"], ["Ctrl + 0", "Fit page"], ["Ctrl + Z / Y", "Undo / redo"], ["Ctrl + C / V / D", "Copy / paste / duplicate"],
-        ["Ctrl + 1 … 9", "Open or close a menu"], ["S", "Shapes"], ["Ctrl + ↑ / ↓", "One layer up / down (Shift: to front / back)"], ["Alt + click", "Choose what is behind"], ["Middle button", "Move the view"], ["Ctrl + G", "Group"], ["Ctrl + S", "Save project"], ["PageUp / PageDown", "Previous / next page"], ["Delete", "Delete"], ["Arrows", "Move a little (Shift: more)"], ["Shift while drawing", "Square or circle"], ["Alt while moving", "No snapping"], ["Esc", "Cancel"]]
+        ["Ctrl + 1 … 9", "Open or close a menu"], ["S", "Shapes"], ["Ctrl + ↑ / ↓", "One layer up / down (Shift: to front / back)"], ["Alt + click", "Choose what is behind"], ["Middle or side button", "Move the view"], ["Ctrl + G", "Group"], ["Ctrl + S", "Save project"], ["PageUp / PageDown", "Previous / next page"], ["Delete", "Delete"], ["Arrows", "Move a little (Shift: more)"], ["Shift while drawing", "Square or circle"], ["Alt while moving", "No snapping"], ["Esc", "Cancel"]]
 }
 
 const tr: Dict = {
@@ -164,7 +164,7 @@ const tr: Dict = {
     "Hexagon logo": "Altıgen logo", "Coffee logo": "Kahve logosu", "Letter logo": "Harf logosu", "Dark card": "Koyu kartvizit", "Thank you card": "Teşekkür kartı",
     keys: [["Q ya da V", "Seç"], ["D ya da P", "Kalem"], ["E", "Silgi"], ["B", "Boya kovası"], ["G", "Gradyan"], ["C ya da I", "Renk al"], ["T", "Yazı"], ["A ya da L", "Serbest seç"], ["Z", "Büyüteç"],
         ["Boşluk + sürükle", "Görünümü kaydır"], ["Ctrl + tekerlek", "Yakınlaştır"], ["Ctrl + 0", "Sayfayı sığdır"], ["Ctrl + Z / Y", "Geri al / yinele"], ["Ctrl + C / V / D", "Kopyala / yapıştır / çoğalt"],
-        ["Ctrl + 1 … 9", "Menü aç ya da kapat"], ["S", "Şekiller"], ["Ctrl + ↑ / ↓", "Bir katman öne / arkaya (Shift: en öne / en arkaya)"], ["Alt + tıklama", "Arkadakini seç"], ["Orta tuş", "Görünümü kaydır"], ["Ctrl + G", "Grupla"], ["Ctrl + S", "Projeyi kaydet"], ["PageUp / PageDown", "Önceki / sonraki sayfa"], ["Delete", "Sil"], ["Oklar", "Biraz kaydır (Shift: daha çok)"], ["Çizerken Shift", "Kare ya da daire"], ["Taşırken Alt", "Hizalama kapalı"], ["Esc", "Vazgeç"]]
+        ["Ctrl + 1 … 9", "Menü aç ya da kapat"], ["S", "Şekiller"], ["Ctrl + ↑ / ↓", "Bir katman öne / arkaya (Shift: en öne / en arkaya)"], ["Alt + tıklama", "Arkadakini seç"], ["Orta tuş ya da yan tuşlar", "Görünümü kaydır"], ["Ctrl + G", "Grupla"], ["Ctrl + S", "Projeyi kaydet"], ["PageUp / PageDown", "Önceki / sonraki sayfa"], ["Delete", "Sil"], ["Oklar", "Biraz kaydır (Shift: daha çok)"], ["Çizerken Shift", "Kare ya da daire"], ["Taşırken Alt", "Hizalama kapalı"], ["Esc", "Vazgeç"]]
 }
 
 export const words: Record<Lang, Dict> = { en, tr }

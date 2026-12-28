@@ -171,6 +171,12 @@ class App(Adw.Application):
         self.view.connect("decide-policy", self.on_policy)
         self.view.connect("notify::title", lambda *_: self.window.set_title(self.view.get_title() or "Incursion"))
         self.view.connect("web-process-terminated", self.on_crash)
+        # WebKit takes the two buttons at the side of a mouse for a left button that is never let go. Here they move the view.
+        # GTK's own gestures get no movement for these two, so the plain events are read.
+        self.dragged = None
+        mouse = Gtk.EventControllerLegacy(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        mouse.connect("event", self.on_mouse)
+        self.view.add_controller(mouse)
         self.view.load_uri(PAGE.as_uri())
         self.crashed = None
         self.closing = False
@@ -196,6 +202,23 @@ class App(Adw.Application):
             decision.ignore()
             return True
         return False
+
+    def on_mouse(self, controller, _event):
+        event = controller.get_current_event()  # the one passed along is always empty in Python
+        if event is None:
+            return False
+        kind = event.get_event_type()
+        if kind in (Gdk.EventType.BUTTON_PRESS, Gdk.EventType.BUTTON_RELEASE) and event.get_button() in (8, 9):
+            _known, x, y = event.get_position()
+            self.dragged = (x, y) if kind == Gdk.EventType.BUTTON_PRESS else None
+            return True
+        if kind != Gdk.EventType.MOTION_NOTIFY or not self.dragged:
+            return False
+        _known, x, y = event.get_position()
+        dx, dy = x - self.dragged[0], y - self.dragged[1]
+        self.dragged = (x, y)
+        self.view.evaluate_javascript(f"window.studio?.editor.panBy({dx:.2f}, {dy:.2f})", -1, None, None, None, None)
+        return True
 
     def on_close(self, window):
         """Keeps the window open until the page has written everything."""

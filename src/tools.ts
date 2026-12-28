@@ -133,17 +133,18 @@ export class Tools {
         this.#middleButton()
     }
 
-    // ---- middle mouse button: move the view, with any tool and also beside the page ----
+    // ---- middle mouse button, or one of the two at the side (in the Linux window its program does those): move the view, with any tool and also beside the page ----
     #middleButton(): void {
         const { holder } = this.editor
-        let last: XY | null = null
+        let last: XY | null = null, held = 0
         const stop = (e: Event): void => { e.preventDefault(); e.stopPropagation() }
         const end = (): void => { if (last) { last = null; this.canvas.setCursor(this.handPan ? "grab" : this.canvas.defaultCursor) } }
         holder.addEventListener("mousedown", e => {
             if (last) return stop(e) // another button meanwhile
-            if (e.button !== 1) return
+            if (![1, 3, 4].includes(e.button)) return
             if (e.buttons & 3) return stop(e) // in the middle of drawing or moving something
             stop(e)
+            held = e.button
             this.middleAt = performance.now()
             last = { x: e.clientX, y: e.clientY }
             this.canvas.setCursor("grabbing")
@@ -151,14 +152,14 @@ export class Tools {
         addEventListener("mousemove", e => {
             if (!last) return
             stop(e)
-            if (!(e.buttons & 4)) return end() // it was let go outside the window
+            if (!(e.buttons & ({ 1: 4, 3: 8, 4: 16 } as Record<number, number>)[held])) return end() // it was let go outside the window
             this.editor.panBy(e.clientX - last.x, e.clientY - last.y)
             last = { x: e.clientX, y: e.clientY }
         }, true)
         addEventListener("mouseup", e => {
             if (!last) return
             stop(e)
-            if (e.button !== 1) return
+            if (e.button !== held) return
             this.middleAt = performance.now()
             end()
         }, true)

@@ -1916,7 +1916,10 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
     }
 
     // ---- keyboard, drop, paste ----
-    const typing = (e: Event) => (editor.active as IText | undefined)?.isEditing || (e.target as Element).matches?.("input, select, textarea")
+    // A slider or a tick box that was used last keeps only the keys it needs itself.
+    const OWN_KEYS = /^( |Enter|Tab|Home|End|Page.*|Arrow.*)$/
+    const typing = (e: Event) => (editor.active as IText | undefined)?.isEditing || ((e.target as Element).matches?.("input[type=range], input[type=checkbox], input[type=color]")
+        ? OWN_KEYS.test((e as KeyboardEvent).key ?? "") : (e.target as Element).matches?.("input, select, textarea"))
     addEventListener("keydown", e => {
         if (e.key === "Escape") {
             if (popup) return closePopup()
@@ -1936,6 +1939,14 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         }
         // Holding the keys down pastes once, not without end.
         if (mod && e.repeat && (key === "v" || key === "d") && !typing(e)) return e.preventDefault()
+        // Space with the pointer on the page moves the view, also when a button or slider was used just before.
+        const used = e.target as HTMLElement
+        if (e.key === " " && !mod && !popup && !(editor.active as IText | undefined)?.isEditing && editor.holder.matches(":hover") && used.matches?.("button, summary, input[type=range], input[type=checkbox], input[type=color]")) {
+            e.preventDefault()
+            used.blur()
+            tools.panning = true
+            return
+        }
         if (typing(e)) return
         // An open menu has the keyboard: Delete must not hit the item behind it. Undo still works, to try things out in the menu.
         if (popup && !(mod && (key === "z" || key === "y"))) return
