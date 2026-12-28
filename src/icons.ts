@@ -55,6 +55,9 @@ import i_grid_3x3 from "lucide-static/icons/grid-3x3.svg"
 import i_magnet from "lucide-static/icons/magnet.svg"
 import i_chevron_up from "lucide-static/icons/chevron-up.svg"
 import i_chevron_down from "lucide-static/icons/chevron-down.svg"
+import i_chevron_left from "lucide-static/icons/chevron-left.svg"
+import i_chevron_right from "lucide-static/icons/chevron-right.svg"
+import i_file_plus from "lucide-static/icons/file-plus.svg"
 import i_x from "lucide-static/icons/x.svg"
 import i_check from "lucide-static/icons/check.svg"
 import i_spray_can from "lucide-static/icons/spray-can.svg"
@@ -137,6 +140,9 @@ const ICONS: Record<string, string> = {
     "magnet": i_magnet,
     "chevron-up": i_chevron_up,
     "chevron-down": i_chevron_down,
+    "chevron-left": i_chevron_left,
+    "chevron-right": i_chevron_right,
+    "file-plus": i_file_plus,
     "x": i_x,
     "check": i_check,
     "spray-can": i_spray_can,

@@ -23,6 +23,7 @@ const en: Dict = {
     startBlank: "Blank page", customSize: "Custom size", width: "Width", height: "Height", create: "Create", designs: "Ready designs",
     replaceDesign: "This replaces what is on the page. You can undo it.",
     pageSize: "Page size", pageColor: "Page colour", noBackground: "No background", helpers: "Helpers", grid: "Grid lines", snap: "Snap to edges and centres",
+    pages: "Pages", pageNumber: "Page {0}", pageCount: "{0} pages", addPage: "Add page", duplicatePage: "Duplicate page", deletePage: "Delete page", movePageLeft: "Move page left", movePageRight: "Move page right", thisPage: "This page", allPages: "All pages",
     // text
     addHeading: "Add a heading", addSubheading: "Add a subheading", addBody: "Add body text", heading: "Heading", subheading: "Subheading", body: "Write something here",
     textHint: "Double-click any text on the page to change it.", textStyles: "Text styles",
@@ -53,7 +54,7 @@ const en: Dict = {
     square: "Square",
     // download
     fileType: "File type", scale: "Size", transparent: "See-through background", copyImage: "Copy as picture", quality: "Quality",
-    pngHint: "Best for most things", jpgHint: "Small file, no transparency", webpHint: "Small file for the web", svgHint: "For printing and other design apps",
+    pngHint: "Best for most things", jpgHint: "Small file, no transparency", webpHint: "Small file for the web", svgHint: "For printing and other design apps", pdfHint: "For printing and sending",
     // messages
     saved: "Saved: {0}", preparing: "Preparing the picture…", copied: "Copied. You can paste it in another app.", copyFailed: "Copying is not possible here. Use Download.",
     openFailed: "This file is not a design made with this app.", photoFailed: "{0} could not be opened as a photo.", exportFailed: "The picture could not be made. Try a smaller size.",
@@ -68,7 +69,7 @@ const en: Dict = {
     // shortcuts
     keys: [["V", "Select"], ["P", "Pencil"], ["E", "Eraser"], ["B", "Fill"], ["I", "Pick colour"], ["T", "Text"], ["L", "Free select"], ["Z", "Magnifier"],
         ["Space + drag", "Move the view"], ["Ctrl + wheel", "Zoom"], ["Ctrl + 0", "Fit page"], ["Ctrl + Z / Y", "Undo / redo"], ["Ctrl + C / V / D", "Copy / paste / duplicate"],
-        ["Ctrl + G", "Group"], ["Ctrl + S", "Save project"], ["Delete", "Delete"], ["Arrows", "Move a little (Shift: more)"], ["Shift while drawing", "Square or circle"], ["Alt while moving", "No snapping"], ["Esc", "Cancel"]]
+        ["Ctrl + G", "Group"], ["Ctrl + S", "Save project"], ["PageUp / PageDown", "Previous / next page"], ["Delete", "Delete"], ["Arrows", "Move a little (Shift: more)"], ["Shift while drawing", "Square or circle"], ["Alt while moving", "No snapping"], ["Esc", "Cancel"]]
 }
 
 const tr: Dict = {
@@ -91,6 +92,7 @@ const tr: Dict = {
     startBlank: "Boş sayfa", customSize: "Özel boyut", width: "Genişlik", height: "Yükseklik", create: "Oluştur", designs: "Hazır tasarımlar",
     replaceDesign: "Sayfadakilerin yerine yeni tasarım geldi. Geri alabilirsin.",
     pageSize: "Sayfa boyutu", pageColor: "Sayfa rengi", noBackground: "Dolgusuz", helpers: "Yardımcılar", grid: "Izgara çizgileri", snap: "Kenarlara ve ortaya hizala",
+    pages: "Sayfalar", pageNumber: "Sayfa {0}", pageCount: "{0} sayfa", addPage: "Sayfa ekle", duplicatePage: "Sayfayı çoğalt", deletePage: "Sayfayı sil", movePageLeft: "Sayfayı sola taşı", movePageRight: "Sayfayı sağa taşı", thisPage: "Bu sayfa", allPages: "Tüm sayfalar",
     addHeading: "Başlık ekle", addSubheading: "Alt başlık ekle", addBody: "Metin ekle", heading: "Başlık", subheading: "Alt başlık", body: "Buraya bir şey yaz",
     textHint: "Değiştirmek için sayfadaki yazıya çift tıkla.", textStyles: "Yazı stilleri",
     choosePhoto: "Fotoğraf seç", dropHere: "Fotoğrafları buraya bırak", photoHint: "Fotoğrafları dosyalarından sayfaya sürükleyebilir ya da Ctrl+V ile yapıştırabilirsin. Saydam PNG'ler saydam kalır.",
@@ -114,7 +116,7 @@ const tr: Dict = {
     left: "Sol", center: "Yatay orta", right: "Sağ", top: "Üst", middle: "Dikey orta", bottom: "Alt", spaceX: "Yatayda eşit aralık", spaceY: "Dikeyde eşit aralık",
     arrange: "Sıra", alignTo: "Hizala", done: "Tamam", cancel: "Vazgeç", square: "Kare",
     fileType: "Dosya türü", scale: "Boyut", transparent: "Saydam arka plan", copyImage: "Resim olarak kopyala", quality: "Kalite",
-    pngHint: "Çoğu iş için en iyisi", jpgHint: "Küçük dosya, saydamlık yok", webpHint: "Web için küçük dosya", svgHint: "Baskı ve başka tasarım programları için",
+    pngHint: "Çoğu iş için en iyisi", jpgHint: "Küçük dosya, saydamlık yok", webpHint: "Web için küçük dosya", svgHint: "Baskı ve başka tasarım programları için", pdfHint: "Baskı ve göndermek için",
     saved: "Kaydedildi: {0}", preparing: "Resim hazırlanıyor…", copied: "Kopyalandı. Başka bir programa yapıştırabilirsin.", copyFailed: "Burada kopyalanamıyor. İndir düğmesini kullan.",
     openFailed: "Bu dosya bu uygulamayla yapılmış bir tasarım değil.", photoFailed: "{0} fotoğraf olarak açılamadı.", exportFailed: "Resim oluşturulamadı. Daha küçük bir boyut dene.",
     restored: "Son tasarımın geri geldi.", eraseNothing: "Burada silinecek çizim yok. Fotoğraf ya da yazı silmek için Çizim panelindeki seçeneği aç.",
@@ -129,7 +131,7 @@ const tr: Dict = {
     "Event poster": "Etkinlik afişi", "Notice poster": "Duyuru afişi", "Price list": "Fiyat listesi", "Title slide": "Sunum kapağı", "Round logo": "Yuvarlak logo",
     keys: [["V", "Seç"], ["P", "Kalem"], ["E", "Silgi"], ["B", "Boya kovası"], ["I", "Renk al"], ["T", "Yazı"], ["L", "Serbest seç"], ["Z", "Büyüteç"],
         ["Boşluk + sürükle", "Görünümü kaydır"], ["Ctrl + tekerlek", "Yakınlaştır"], ["Ctrl + 0", "Sayfayı sığdır"], ["Ctrl + Z / Y", "Geri al / yinele"], ["Ctrl + C / V / D", "Kopyala / yapıştır / çoğalt"],
-        ["Ctrl + G", "Grupla"], ["Ctrl + S", "Projeyi kaydet"], ["Delete", "Sil"], ["Oklar", "Biraz kaydır (Shift: daha çok)"], ["Çizerken Shift", "Kare ya da daire"], ["Taşırken Alt", "Hizalama kapalı"], ["Esc", "Vazgeç"]]
+        ["Ctrl + G", "Grupla"], ["Ctrl + S", "Projeyi kaydet"], ["PageUp / PageDown", "Önceki / sonraki sayfa"], ["Delete", "Sil"], ["Oklar", "Biraz kaydır (Shift: daha çok)"], ["Çizerken Shift", "Kare ya da daire"], ["Taşırken Alt", "Hizalama kapalı"], ["Esc", "Vazgeç"]]
 }
 
 export const words: Record<Lang, Dict> = { en, tr }

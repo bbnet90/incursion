@@ -2,12 +2,12 @@
 
 A simple drag and drop design and drawing app for Linux. It works offline: nothing you make leaves your computer, unless you use the optional AI menu.
 
-- **Design:** 12 ready designs, text, photos, 22 shapes, colour blends, layers, groups, alignment lines
+- **Design:** 12 ready designs, multiple pages, text, photos, 22 shapes, colour blends, layers, groups, alignment lines
 - **My designs:** every design is kept by itself, with a small picture
 - **Phone and tablet:** two fingers zoom and move the view, with any tool
 - **Draw:** pencil, 6 brushes, eraser, paint bucket, colour picker, free select, magnifier, polygon
 - **Photos:** see-through PNGs stay see-through; crop, cut out by hand, flip, brightness, contrast, blur, round corners
-- **Save:** PNG, JPG, WebP and SVG, plus a project file you can edit again later
+- **Save:** PNG, JPG, WebP, SVG and PDF (or a ZIP of all pages), plus a project file you can edit again later
 - **AI (optional):** describe a small design and get it as editable text and shapes
 - English and Turkish, light and dark
 

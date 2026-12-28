@@ -4,6 +4,7 @@ import assert from "node:assert/strict"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { crc32 } from "node:zlib"
 import { firefox } from "playwright"
 
 const file = "file://" + new URL("../dist/tasarim-atolyesi.html", import.meta.url).pathname
@@ -871,7 +872,7 @@ test("after 12 eraser strokes on a big photo, live canvases stay within the pixe
             await tools.erase([{ x, y: 100 }, { x, y: 200 }])
         }
         while (editor.encodings.size) await Promise.all([...editor.encodings.values()].map(p => p.catch(() => {})))
-        const idsInHistory = new Set(editor.history.flatMap(s => s.objects.map(o => o.assetId).filter(Boolean)))
+        const idsInHistory = new Set(editor.history.flatMap(s => s.pages.flatMap(p => p.objects.map(o => o.assetId).filter(Boolean))))
         const totalPixels = [...editor.canvases.values()].reduce((sum, el) => sum + el.width * el.height, 0)
         const currentId = editor.objects[0].assetId
         return { count: editor.canvases.size, totalPixels, idsInHistory: idsInHistory.size, page: editor.objects.length === 1 && Boolean(currentId) }
@@ -956,5 +957,336 @@ test("inside the Android app files go through its own save window", async () => 
     await page.locator("#top .title").press("Control+s")
     await page.waitForFunction(() => calls.length === 2)
     assert.deepEqual(await run(() => calls), [["save_file", "Poster.png", "iVBORw0K"], ["save_file", "Poster.json", "eyJhcHAi"]])
+    clean()
+})
+
+// ---- multiple pages, PDF and ZIP ----
+function parseZip(buf) {
+    const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength)
+    const decoder = new TextDecoder()
+    let eocd = -1
+    for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
+        if (view.getUint32(i, true) === 0x06054B50) { eocd = i; break }
+    }
+    assert.ok(eocd >= 0, "EOCD found")
+    const count = view.getUint16(eocd + 10, true)
+    let cd = view.getUint32(eocd + 16, true)
+    const entries = []
+    for (let i = 0; i < count; i++) {
+        assert.equal(view.getUint32(cd, true), 0x02014B50)
+        const flags = view.getUint16(cd + 8, true)
+        const method = view.getUint16(cd + 10, true)
+        const crc = view.getUint32(cd + 16, true)
+        const compSize = view.getUint32(cd + 20, true)
+        const uncompSize = view.getUint32(cd + 24, true)
+        const nameLen = view.getUint16(cd + 28, true)
+        const extraLen = view.getUint16(cd + 30, true)
+        const commentLen = view.getUint16(cd + 32, true)
+        const localOff = view.getUint32(cd + 42, true)
+        const name = decoder.decode(buf.subarray(cd + 46, cd + 46 + nameLen))
+        cd += 46 + nameLen + extraLen + commentLen
+        assert.equal(view.getUint32(localOff, true), 0x04034B50)
+        const localNameLen = view.getUint16(localOff + 26, true)
+        const localExtraLen = view.getUint16(localOff + 28, true)
+        const dataStart = localOff + 30 + localNameLen + localExtraLen
+        const data = buf.subarray(dataStart, dataStart + compSize)
+        entries.push({ name, flags, method, crc, compSize, uncompSize, data })
+    }
+    return entries
+}
+
+function jpegSize(bytes) {
+    assert.equal(bytes[0], 0xFF)
+    assert.equal(bytes[1], 0xD8)
+    assert.equal(bytes[bytes.length - 2], 0xFF)
+    assert.equal(bytes[bytes.length - 1], 0xD9)
+    let i = 2
+    while (i + 9 < bytes.length) {
+        if (bytes[i] !== 0xFF) { i++; continue }
+        const marker = bytes[i + 1]
+        if (marker === 0xFF) { i++; continue }
+        const len = (bytes[i + 2] << 8) | bytes[i + 3]
+        if (marker >= 0xC0 && marker <= 0xC3) {
+            return { height: (bytes[i + 5] << 8) | bytes[i + 6], width: (bytes[i + 7] << 8) | bytes[i + 8] }
+        }
+        i += 2 + len
+    }
+    throw new Error("no SOF marker")
+}
+
+test("pages: add, duplicate, move, delete with undo/redo, PageUp/PageDown and isolated content", async () => {
+    await rect(100, 100, 200, 200, "#ff0000")
+    assert.equal(await page.locator("#pages").isVisible(), false)
+    await page.locator("#view").getByRole("button", { name: "Add page" }).click()
+    await page.waitForFunction(() => studio.editor.pages.length === 2 && studio.editor.pageIndex === 1)
+    assert.equal(await page.locator("#pages").isVisible(), true)
+    assert.equal((await objects()).length, 0)
+    await rect(400, 400, 200, 200, "#0000ff")
+    await page.locator("#pages .page-thumb").nth(0).click()
+    await page.waitForFunction(() => studio.editor.pageIndex === 0)
+    assert.equal(await page.locator("#pages .page-thumb[aria-current]").getAttribute("aria-label"), "Page 1")
+    assert.deepEqual(await pixel(200, 200), [255, 0, 0, 255])
+    assert.deepEqual(await pixel(500, 500), [255, 255, 255, 255])
+    // goTo is not an undo step
+    await page.keyboard.press("PageDown")
+    await page.waitForFunction(() => studio.editor.pageIndex === 1)
+    assert.deepEqual(await pixel(500, 500), [0, 0, 255, 255])
+    // Duplicate page gives new object uids
+    const uidBefore = (await objects())[0].uid
+    await page.locator("#pages").getByRole("button", { name: "Duplicate page" }).click()
+    await page.waitForFunction(() => studio.editor.pages.length === 3 && studio.editor.pageIndex === 2)
+    assert.notEqual((await objects())[0].uid, uidBefore)
+    // Move page left -> index 1
+    await page.locator("#pages").getByRole("button", { name: "Move page left" }).click()
+    assert.equal(await run(() => studio.editor.pageIndex), 1)
+    // Delete page -> 2 pages remain
+    await page.locator("#pages").getByRole("button", { name: "Delete page" }).click()
+    await page.waitForFunction(() => studio.editor.pages.length === 2)
+    // Undo brings back deleted, moved, duplicated, drawn blue rect and added page
+    await page.keyboard.press("Control+z")
+    await settle()
+    assert.equal(await run(() => studio.editor.pages.length), 3)
+    assert.equal(await run(() => studio.editor.pageIndex), 1)
+    await page.keyboard.press("Control+z")
+    await settle()
+    assert.equal(await run(() => studio.editor.pageIndex), 2)
+    await page.keyboard.press("Control+z")
+    await settle()
+    assert.equal(await run(() => studio.editor.pages.length), 2)
+    await page.keyboard.press("Control+z")
+    await settle()
+    assert.equal((await objects()).length, 0)
+    await page.keyboard.press("Control+z")
+    await settle()
+    assert.equal(await run(() => studio.editor.pages.length), 1)
+    assert.equal(await page.locator("#pages").isVisible(), false)
+    // Cannot delete the last page
+    await run(() => studio.editor.removePage())
+    assert.equal(await run(() => studio.editor.pages.length), 1)
+    // Redo brings page 2 and its blue rect back
+    await page.keyboard.press("Control+y")
+    await page.keyboard.press("Control+y")
+    await settle()
+    assert.equal(await run(() => studio.editor.pages.length), 2)
+    assert.deepEqual(await pixel(500, 500), [0, 0, 255, 255])
+    clean()
+})
+
+test("three pages survive reload, My designs, format 2 project file, and old format 1 opens", async () => {
+    const src = await png(60, 60, "g.fillStyle='#00aa55';g.fillRect(0,0,60,60)")
+    await page.locator("#top .title").fill("Deck")
+    await rect(100, 100, 180, 180, "#ff0000")
+    await run(() => studio.editor.addPage())
+    await run(() => studio.editor.resizePage(1920, 1080))
+    await run(async src => { studio.editor.add(await studio.editor.image(src, { left: 200, top: 200 })) }, src)
+    await run(() => studio.editor.addPage())
+    await rect(50, 50, 150, 150, "#0000ff")
+    await run(() => studio.editor.goTo(0))
+    const exported = await run(() => studio.editor.project())
+    assert.equal(exported.format, 2)
+    assert.equal(exported.more.length, 2)
+    assert.equal(Object.keys(exported.assets).length, 1, "includes photo from non-live page")
+    const [d] = await Promise.all([page.waitForEvent("download"), page.keyboard.press("Control+s")])
+    const saved = join(dir, "three.json")
+    await writeFile(saved, await readFile(await d.path()))
+    // Reload brings all 3 pages back from autosave
+    await page.waitForTimeout(1100)
+    await page.reload()
+    await page.waitForSelector("html[data-ready]")
+    assert.equal(await run(() => studio.editor.pages.length), 3)
+    assert.equal(await page.locator("#pages").isVisible(), true)
+    await panel("My designs")
+    assert.match(await mineCard("Deck").textContent(), /3 pages/)
+    // Format 2 file opens cleanly
+    await run(() => { studio.editor.select(studio.editor.objects); studio.editor.remove() })
+    await page.setInputFiles("#project", saved)
+    await page.waitForFunction(() => studio.editor.pages.length === 3 && studio.editor.objects.length === 1)
+    await run(() => studio.editor.goTo(1))
+    assert.deepEqual(await run(() => [studio.editor.page.width, studio.editor.page.height, studio.editor.objects.length]), [1920, 1080, 1])
+    // Old format 1 file still opens as 1 page
+    const v1 = join(dir, "v1.json")
+    await writeFile(v1, JSON.stringify({ app: "tasarim-atolyesi", format: 1, title: "Single", page: exported.page, objects: exported.objects, assets: {} }))
+    await page.setInputFiles("#project", v1)
+    await page.waitForFunction(() => studio.editor.pages.length === 1 && studio.editor.title === "Single")
+    // Invalid format 2 files are rejected without changing the open design
+    const bad = join(dir, "bad2.json")
+    await writeFile(bad, JSON.stringify({ app: "tasarim-atolyesi", format: 2, title: "Bad", page: exported.page, objects: [], more: [{ page: { width: 0, height: 100, background: "#fff", grid: false }, objects: [] }], assets: {} }))
+    await page.setInputFiles("#project", bad)
+    await page.waitForTimeout(200)
+    assert.match(await page.locator("#toast").textContent(), /not a design/)
+    assert.equal(await run(() => studio.editor.title), "Single")
+    clean()
+})
+
+test("renderPage equals render when live with text, photo and blend background", async () => {
+    const src = await png(200, 200, "g.fillStyle='#ee3366';g.fillRect(0,0,100,200);g.fillStyle='#3399ee';g.fillRect(100,0,100,200)")
+    const diff = await run(async src => {
+        const { editor } = studio
+        editor.setPage({ background: { from: "#ffd21f", to: "#e4572e", direction: "down-right" } })
+        editor.add(await editor.image(src, { left: 100, top: 150 }))
+        editor.add(editor.text("Hello ğüşiöç", { left: 120, top: 500, width: 700, fontSize: 80, fill: "#123456" }))
+        editor.commit()
+        const liveOpaque = editor.render({ scale: .5 }).getContext("2d").getImageData(0, 0, 540, 540).data
+        const liveClear = editor.render({ scale: .5, transparent: true }).getContext("2d").getImageData(0, 0, 540, 540).data
+        await editor.addPage()
+        editor.add(editor.text("Other page", { left: 80, top: 80, width: 500, fontSize: 60 }))
+        const cursorBefore = editor.cursor
+        const selBefore = editor.selected.map(o => o.uid)
+        const offOpaque = (await editor.renderPage(0, { scale: .5 })).getContext("2d").getImageData(0, 0, 540, 540).data
+        const offClear = (await editor.renderPage(0, { scale: .5, transparent: true })).getContext("2d").getImageData(0, 0, 540, 540).data
+        const sameBytes = (a, b) => {
+            if (a.length !== b.length) return `len ${a.length}/${b.length}`
+            for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return `idx ${i}: ${a[i]} vs ${b[i]}`
+            return true
+        }
+        return {
+            opaque: sameBytes(liveOpaque, offOpaque),
+            clear: sameBytes(liveClear, offClear),
+            untouched: editor.pageIndex === 1 && editor.cursor === cursorBefore && JSON.stringify(editor.selected.map(o => o.uid)) === JSON.stringify(selBefore)
+        }
+    }, src)
+    assert.equal(diff.opaque, true)
+    assert.equal(diff.clear, true)
+    assert.equal(diff.untouched, true)
+    clean()
+})
+
+test("PDF export: header, A4 MediaBox, UTF-16BE title, exact xref offsets and embedded JPEGs", async () => {
+    await run(() => {
+        studio.editor.title = "Afiş İstanbul"
+        studio.editor.resizePage(2480, 3508)
+    })
+    await rect(200, 200, 800, 800, "#ff0000")
+    await run(async () => {
+        await studio.editor.addPage()
+        studio.editor.resizePage(1080, 1080)
+    })
+    await rect(100, 100, 400, 400, "#0000ff")
+    await page.locator("#top .main").click()
+    await page.locator(".choice button", { hasText: "PDF" }).click()
+    assert.equal(await page.locator(".pop input[type=range]").count(), 0)
+    assert.equal(await page.locator(".pop input[type=checkbox]").count(), 0)
+    assert.equal(await page.locator(".pop .choice").nth(1).getByRole("button", { name: "All pages" }).getAttribute("aria-pressed"), "true")
+    const [d] = await Promise.all([page.waitForEvent("download"), page.locator(".pop .main").click()])
+    const buf = await readFile(await d.path())
+    const text = buf.toString("latin1")
+    assert.ok(text.startsWith("%PDF-1.7\n"))
+    assert.match(text, /\/Count 2\b/)
+    assert.match(text, /\/MediaBox \[0 0 595\.2 841\.92\]/)
+    assert.match(text, /\/MediaBox \[0 0 810 810\]/)
+    const titleHex = text.match(/\/Title <FEFF([0-9A-F]+)>/)[1]
+    const decoded = Buffer.from(titleHex, "hex").swap16().toString("utf16le")
+    assert.equal(decoded, "Afiş İstanbul")
+    // Verify every xref offset points to `${id} 0 obj`
+    const startXref = Number(text.match(/startxref\s+(\d+)/)[1])
+    assert.equal(text.slice(startXref, startXref + 5), "xref\n")
+    const xrefLines = text.slice(startXref).split("\n")
+    const count = Number(xrefLines[1].split(" ")[1])
+    for (let id = 1; id < count; id++) {
+        const off = Number(xrefLines[2 + id].split(" ")[0])
+        assert.ok(text.slice(off).startsWith(`${id} 0 obj\n`), `obj ${id} at ${off}`)
+    }
+    // Verify each DCTDecode stream is a valid JPEG matching its dictionary dimensions
+    const imgHeader = /\/Subtype \/Image \/Width (\d+) \/Height (\d+) \/ColorSpace \/DeviceRGB \/BitsPerComponent 8 \/Filter \/DCTDecode \/Length (\d+) >>\nstream\n/g
+    let found = 0, match
+    while ((match = imgHeader.exec(text)) !== null) {
+        const w = Number(match[1]), h = Number(match[2]), len = Number(match[3])
+        const start = match.index + match[0].length
+        const jpeg = buf.subarray(start, start + len)
+        assert.deepEqual(jpegSize(jpeg), { width: w, height: h })
+        const longest = Math.max(w, h)
+        assert.ok(longest >= 2400 && longest <= 5000, String(longest))
+        found++
+    }
+    assert.equal(found, 2)
+    clean()
+})
+
+test("ZIP export for all pages as PNG and SVG has valid names, UTF-8 flag, sizes and CRC-32", async () => {
+    await page.locator("#top .title").fill("My Post")
+    await rect(100, 100, 200, 200, "#ff0000")
+    await run(() => studio.editor.addPage())
+    await rect(200, 200, 200, 200, "#0000ff")
+    for (const [type, ext, check] of [
+        ["PNG", "png", data => assert.deepEqual([...data.subarray(0, 4)], [0x89, 0x50, 0x4E, 0x47])],
+        ["SVG", "svg", data => assert.match(Buffer.from(data).toString("utf8"), /<svg\b/)]
+    ]) {
+        await page.locator("#top .main").click()
+        await page.locator(".choice button", { hasText: type }).click()
+        await page.locator(".pop .choice").nth(1).getByRole("button", { name: "All pages" }).click()
+        const [d] = await Promise.all([page.waitForEvent("download"), page.locator(".pop .main").click()])
+        assert.equal(d.suggestedFilename(), "My Post.zip")
+        const entries = parseZip(await readFile(await d.path()))
+        assert.deepEqual(entries.map(e => e.name), [`My Post 1.${ext}`, `My Post 2.${ext}`])
+        for (const e of entries) {
+            assert.equal(e.flags & 0x0800, 0x0800)
+            assert.equal(e.method, 0)
+            assert.equal(e.compSize, e.data.length)
+            assert.equal(e.uncompSize, e.data.length)
+            assert.equal(e.crc, crc32(e.data) >>> 0)
+            check(e.data)
+        }
+    }
+    clean()
+})
+
+test("phone layout: page strip scrolls sideways, stays compact and does not cover the #view toolbar", async () => {
+    await page.setViewportSize({ width: 400, height: 780 })
+    await page.locator(".card").first().click()
+    await run(() => { for (let i = 0; i < 6; i++) studio.editor.addPage() })
+    await page.waitForFunction(() => studio.editor.pages.length === 7)
+    await page.waitForTimeout(200)
+    const layout = await run(() => {
+        const view = document.getElementById("view").getBoundingClientRect()
+        const pages = document.getElementById("pages").getBoundingClientRect()
+        const list = document.querySelector("#pages .page-list")
+        const actions = document.querySelector("#pages .page-actions").getBoundingClientRect()
+        return {
+            view: { left: view.left, right: view.right, top: view.top, bottom: view.bottom },
+            pages: { top: pages.top, bottom: pages.bottom, height: pages.height },
+            actionsRight: actions.right,
+            scrolls: list.scrollWidth > list.clientWidth
+        }
+    })
+    assert.ok(layout.view.bottom <= layout.pages.top, `view bottom ${layout.view.bottom} <= pages top ${layout.pages.top}`)
+    assert.ok(layout.view.left >= 0 && layout.view.right <= 400, JSON.stringify(layout.view))
+    assert.ok(layout.pages.height <= 70, String(layout.pages.height))
+    assert.ok(layout.actionsRight <= 400, String(layout.actionsRight))
+    assert.equal(layout.scrolls, true)
+    clean()
+})
+
+test("saving, adding and moving while a page is still opening mixes nothing up", async () => {
+    await rect(100, 100, 200, 200, "#ff0000")
+    await run(() => studio.editor.addPage())
+    await rect(400, 400, 200, 200, "#0000ff")
+    const fills = await run(async () => {
+        const e = studio.editor, all = p => [p.objects, ...(p.more ?? []).map(m => m.objects)].map(list => list.map(o => o.fill).join())
+        const going = e.goTo(0), during = e.project()
+        e.addPage()
+        e.movePage(1)
+        await going
+        await e.busy
+        return [all(await during), all(await e.project()), e.pageIndex]
+    })
+    assert.deepEqual(fills, [["#ff0000", "#0000ff"], ["#ff0000", "#0000ff", ""], 2])
+    clean()
+})
+
+test("undo and redo open the page where something changes", async () => {
+    await rect(100, 100, 200, 200, "#ff0000")
+    await run(() => studio.editor.addPage())
+    await rect(400, 400, 200, 200, "#0000ff")
+    await run(() => studio.editor.goTo(0))
+    await rect(500, 500, 100, 100, "#00ff00")
+    const where = () => run(() => [studio.editor.pageIndex, studio.editor.objects.length])
+    await page.keyboard.press("Control+z"); await settle()
+    assert.deepEqual(await where(), [0, 1])
+    await page.keyboard.press("Control+z"); await settle()
+    assert.deepEqual(await where(), [1, 0])
+    await page.keyboard.press("Control+y"); await settle()
+    assert.deepEqual(await where(), [1, 1])
+    await page.keyboard.press("Control+y"); await settle()
+    assert.deepEqual(await where(), [0, 2])
     clean()
 })

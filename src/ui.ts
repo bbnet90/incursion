@@ -11,9 +11,12 @@ import { AI_MODELS, askDesign } from "./ai.ts"
 import { DESIGNS, RATIOS, ratioSize, SIZES } from "./templates.ts"
 import { newId } from "./editor.ts"
 import { dataURL, encode } from "./pictures.ts"
+import { makePDF, pointsOf } from "./pdf.ts"
+import type { PDFPage } from "./pdf.ts"
+import { makeZip } from "./zip.ts"
 import { BRUSHES, rgba } from "./tools.ts"
 import type { FabricObject, GroupProps, PathProps } from "fabric"
-import type { Background, Blend, Card, Design, Direction, Made, ObjectData, Page, Project, Row, State, TextRow, ToolName, XY } from "./types.ts"
+import type { Background, Blend, Card, Design, Direction, Made, ObjectData, Page, Project, Row, State, Step, TextRow, ToolName, XY } from "./types.ts"
 import type { Editor } from "./editor.ts"
 import type { Tools } from "./tools.ts"
 
@@ -47,7 +50,7 @@ interface Live {
     undo?: HTMLButtonElement; redo?: HTMLButtonElement; zoom?: HTMLOutputElement
     barFor?: string; barLanguage?: string; thumbsStarted?: boolean; warned?: boolean
 }
-interface EditorState { panel: string | null; type: string; scale: number; transparent: boolean; quality: number; drawShapes: boolean }
+interface EditorState { panel: string | null; type: string; scale: number; transparent: boolean; quality: number; drawShapes: boolean; pages: "this" | "all" | null }
 
 const PALETTE = ["#000000", "#5f6368", "#b3261e", "#e4572e", "#f5a524", "#ffd21f", "#2e9e5b", "#0b7a5c", "#1677c9", "#1d2a44",
     "#ffffff", "#d5d9dc", "#f28f79", "#ffc9a9", "#fbe6a2", "#d9f24b", "#bfe8cf", "#9adbe8", "#c9b6ff", "#f5b5d0"]
@@ -82,13 +85,15 @@ const hexOf = (fill: unknown): string => {
 }
 
 export function startUI(editor: Editor, tools: Tools): void {
-    const state: EditorState = { panel: "templates", type: "png", scale: 1, transparent: false, quality: 92, drawShapes: false }
+    const state: EditorState = { panel: "templates", type: "png", scale: 1, transparent: false, quality: 92, drawShapes: false, pages: null }
     const live: Live = {}
     let popup: PopupState | null = null, toastTimer: ReturnType<typeof setTimeout> | null = null, thumbs: ThumbCard[] | null = null
     let generation = 0 // changes with every new design, so late photos do not land on it
     let designId = newId() // where this design is kept in My designs
-    let untouched: State | null = null // the first step of a ready design: only looking at it does not keep it
+    let untouched: Step | null = null // the first step of a ready design: only looking at it does not keep it
     let mine: Card[] = [], asked: string | null = null // the list, and the design whose Delete was pressed once
+    const pageThumbs = new WeakMap<State, string>()
+    let pageThumbTask: Promise<void> | null = null, pageThumbAgain = false, pagesShown = false
 
     // ---- small parts ----
     function toast(message: string) {
@@ -265,11 +270,14 @@ export function startUI(editor: Editor, tools: Tools): void {
         const hadObjects = editor.objects.length > 0, kept = keep ? keepDesign() : Promise.resolve()
         editor.canvas.remove(...editor.objects)
         Object.assign(editor.page, { width, height, background })
+        editor.pages = []
+        editor.pageIndex = 0
         for (const row of items) editor.add(designObject(row), { select: false, commit: false })
         designId = newId()
         editor.title = ""
         document.querySelector<HTMLInputElement>("#top .title")!.value = ""
         editor.commit()
+        editor.emit("pages", { all: true })
         editor.fit()
         const first = untouched = editor.history[editor.cursor]
         kept.then(saved => {
@@ -370,6 +378,7 @@ export function startUI(editor: Editor, tools: Tools): void {
         drawRail()
         drawPanel()
         drawView()
+        drawPages()
         drawBar()
     }
 
@@ -382,16 +391,24 @@ export function startUI(editor: Editor, tools: Tools): void {
     }
 
     // ---- download ----
+    const whichPages = (): "this" | "all" => editor.pages.length > 1 ? (state.pages ?? (state.type === "pdf" ? "all" : "this")) : "this"
+
     function downloadBox() {
         const box = h("div")
-        const draw = () => box.replaceChildren(...[
-            h("h2", {}, t("fileType")),
-            h("div", { class: "choice" }, ["png", "jpg", "webp", "svg"].map(type => h("button", { type: "button", "aria-pressed": String(state.type === type), onclick: () => { state.type = type; draw() } }, type.toUpperCase(), h("small", {}, t(type + "Hint"))))),
-            state.type !== "svg" && slider(t("scale"), state.scale, .5, 3, .5, v => { state.scale = v }, v => `${Math.round(editor.page.width * v)} × ${Math.round(editor.page.height * v)}`),
-            ["jpg", "webp"].includes(state.type) && slider(t("quality"), state.quality, 30, 100, 1, v => { state.quality = v }),
-            state.type !== "jpg" && check(t("transparent"), state.transparent, v => { state.transparent = v }),
-            h("button", { class: "main wide", type: "button", style: "margin-top:12px", onclick: download }, svg("download"), t("download")),
-            h("button", { class: "plain wide", type: "button", style: "margin-top:8px", onclick: copyImage }, svg("clipboard"), t("copyImage"))].filter(Boolean) as HTMLElement[])
+        const draw = () => {
+            const multi = editor.pages.length > 1
+            const scope = whichPages()
+            box.replaceChildren(...[
+                h("h2", {}, t("fileType")),
+                h("div", { class: "choice" }, ["png", "jpg", "webp", "svg", "pdf"].map(type => h("button", { type: "button", "aria-pressed": String(state.type === type), onclick: () => { state.type = type; state.pages = null; draw() } }, type.toUpperCase(), h("small", {}, t(type + "Hint"))))),
+                multi && h("h2", {}, t("pages")),
+                multi && h("div", { class: "choice" }, (["this", "all"] as const).map(mode => h("button", { type: "button", "aria-pressed": String(scope === mode), onclick: () => { state.pages = mode; draw() } }, t(mode === "this" ? "thisPage" : "allPages")))),
+                state.type !== "svg" && state.type !== "pdf" && slider(t("scale"), state.scale, .5, 3, .5, v => { state.scale = v }, v => `${Math.round(editor.page.width * v)} × ${Math.round(editor.page.height * v)}`),
+                ["jpg", "webp"].includes(state.type) && slider(t("quality"), state.quality, 30, 100, 1, v => { state.quality = v }),
+                state.type !== "jpg" && state.type !== "pdf" && check(t("transparent"), state.transparent, v => { state.transparent = v }),
+                h("button", { class: "main wide", type: "button", style: "margin-top:12px", onclick: download }, svg("download"), t("download")),
+                h("button", { class: "plain wide", type: "button", style: "margin-top:8px", onclick: copyImage }, svg("clipboard"), t("copyImage"))].filter(Boolean) as HTMLElement[])
+        }
         draw()
         return box
     }
@@ -422,16 +439,24 @@ export function startUI(editor: Editor, tools: Tools): void {
         toast(t("saved", name))
     }
 
+    function paintWhiteBehind(el: HTMLCanvasElement): void {
+        // Put white behind transparent areas so JPG and PDF never turn them black.
+        const g = el.getContext("2d")!
+        g.setTransform(1, 0, 0, 1, 0, 0)
+        g.globalCompositeOperation = "destination-over"
+        g.fillStyle = "#ffffff"
+        g.fillRect(0, 0, el.width, el.height)
+    }
+
     function picture(type: string, scale: number, transparent: boolean): Promise<Blob> {
         const el = editor.render({ scale, transparent })
-        if (type === "image/jpeg") {
-            // JPG has no transparency: put white behind it instead of black.
-            const g = el.getContext("2d")!
-            g.setTransform(1, 0, 0, 1, 0, 0)
-            g.globalCompositeOperation = "destination-over"
-            g.fillStyle = "#ffffff"
-            g.fillRect(0, 0, el.width, el.height)
-        }
+        if (type === "image/jpeg") paintWhiteBehind(el)
+        return encode(el, type, type === "image/png" ? undefined : state.quality / 100)
+    }
+
+    async function pictureOf(index: number, type: string, scale: number, transparent: boolean): Promise<Blob> {
+        const el = await editor.renderPage(index, { scale, transparent })
+        if (type === "image/jpeg") paintWhiteBehind(el)
         return encode(el, type, type === "image/png" ? undefined : state.quality / 100)
     }
 
@@ -441,14 +466,51 @@ export function startUI(editor: Editor, tools: Tools): void {
         downloading = true
         const { type } = state
         ;(editor.active as IText | undefined)?.isEditing && (editor.active as IText).exitEditing()
+        if (editor.timer) editor.commit()
+        const scope = whichPages()
+        const indices = scope === "all" ? editor.pages.map((_, i) => i) : [editor.pageIndex]
+        const base = fileName()
         closePopup()
         const slow = setTimeout(() => toast(t("preparing")), 300)
         try {
-            if (type === "svg") return await saveBlob(new Blob([editor.toSVG(state.transparent)], { type: "image/svg+xml" }), fileName() + ".svg")
-            const blob = await picture(type === "jpg" ? "image/jpeg" : "image/" + type, state.scale, state.transparent && type !== "jpg")
-            clearTimeout(slow)
-            // A browser that cannot write WebP silently returns PNG.
-            await saveBlob(blob, `${fileName()}.${type === "webp" && blob.type === "image/png" ? "png" : type}`)
+            if (type === "pdf") {
+                const pdfPages: PDFPage[] = []
+                for (const i of indices) {
+                    const p = editor.pages[i].page
+                    const longest = Math.max(p.width, p.height, 1)
+                    const scale = longest < 2400 ? 2400 / longest : longest > 5000 ? 5000 / longest : 1
+                    const el = await editor.renderPage(i, { scale })
+                    paintWhiteBehind(el)
+                    const blob = await encode(el, "image/jpeg", .92)
+                    const jpeg = new Uint8Array(await blob.arrayBuffer())
+                    const [width, height] = pointsOf(p.width, p.height)
+                    pdfPages.push({ jpeg, pixelWidth: el.width, pixelHeight: el.height, width, height })
+                }
+                return await saveBlob(makePDF(pdfPages, editor.title || t("untitled")), base + ".pdf")
+            }
+            if (type === "svg") {
+                if (indices.length === 1) return await saveBlob(new Blob([await editor.pageToSVG(indices[0], state.transparent)], { type: "image/svg+xml" }), base + ".svg")
+                const enc = new TextEncoder()
+                const files: { name: string; data: Uint8Array }[] = []
+                for (let n = 0; n < indices.length; n++) {
+                    files.push({ name: `${base} ${n + 1}.svg`, data: enc.encode(await editor.pageToSVG(indices[n], state.transparent)) })
+                }
+                return await saveBlob(makeZip(files), base + ".zip")
+            }
+            const mime = type === "jpg" ? "image/jpeg" : "image/" + type
+            if (indices.length === 1) {
+                const blob = await pictureOf(indices[0], mime, state.scale, state.transparent && type !== "jpg")
+                clearTimeout(slow)
+                // A browser that cannot write WebP silently returns PNG.
+                return await saveBlob(blob, `${base}.${type === "webp" && blob.type === "image/png" ? "png" : type}`)
+            }
+            const files: { name: string; data: Uint8Array }[] = []
+            for (let n = 0; n < indices.length; n++) {
+                const blob = await pictureOf(indices[n], mime, state.scale, state.transparent && type !== "jpg")
+                const ext = type === "webp" && blob.type === "image/png" ? "png" : type
+                files.push({ name: `${base} ${n + 1}.${ext}`, data: new Uint8Array(await blob.arrayBuffer()) })
+            }
+            await saveBlob(makeZip(files), base + ".zip")
         } catch {
             toast(t("exportFailed"))
         } finally {
@@ -492,8 +554,9 @@ export function startUI(editor: Editor, tools: Tools): void {
     async function openData(project: Project | undefined, id = newId()) {
         const mine = ++generation
         const families = new Set<string>()
-        const visit = (o: ObjectData) => { if (o.fontFamily) families.add(o.fontFamily); o.objects?.forEach(visit) }
+        const visit = (o: ObjectData) => { if (o?.fontFamily) families.add(o.fontFamily); o?.objects?.forEach?.(visit) }
         project?.objects?.forEach?.(visit)
+        if (Array.isArray(project?.more)) project.more.forEach(p => p?.objects?.forEach?.(visit))
         await Promise.all([...families].map(f => fontReady(String(f))))
         if (mine !== generation) return
         if (tools.crop) tools.cancelCrop()
@@ -521,12 +584,22 @@ export function startUI(editor: Editor, tools: Tools): void {
         saving = null
         const id = designId
         const changed = editor.history[editor.cursor] !== untouched || editor.timer || (editor.active as IText | undefined)?.isEditing || editor.title
-        if (!mine.some(card => card.id === id) && (!editor.objects.length || !changed)) return false
-        const project = editor.project(), { width, height } = editor.page
-        const picture = editor.render({ scale: 300 / Math.max(width, height) }).toDataURL("image/webp", .85)
-        const words = editor.objects.find(o => o instanceof IText)?.text.replace(/\s+/g, " ").trim().slice(0, 40)
-        const card = { id, title: editor.title || words || "", width, height, time: Date.now(), picture }
-        await saveDesign(card, project)
+        const hasContent = editor.objects.length > 0 || editor.pages.length > 1 || editor.pages.some(p => p.objects.length > 0)
+        if (!mine.some(card => card.id === id) && (!hasContent || !changed)) return false
+        const project = editor.project()
+        const { width, height } = editor.pages[0]?.page ?? editor.page
+        const pageCount = editor.pages.length
+        const thumbScale = 300 / Math.max(width, height)
+        const firstText = editor.pageIndex === 0
+            ? editor.objects.find(o => o instanceof IText)?.text
+            : editor.pages[0]?.objects.map(o => o.text).find((v): v is string => typeof v === "string")
+        const words = firstText?.replace(/\s+/g, " ").trim().slice(0, 40)
+        const baseCard = { id, title: editor.title || words || "", width, height, time: Date.now(), pages: pageCount }
+        const cardOrPromise: Card | Promise<Card> = editor.pageIndex === 0
+            ? { ...baseCard, picture: editor.render({ scale: thumbScale }).toDataURL("image/webp", .85) }
+            : editor.renderPage(0, { scale: thumbScale }).then(el => ({ ...baseCard, picture: el.toDataURL("image/webp", .85) }))
+        await saveDesign(cardOrPromise, project)
+        const card = await cardOrPromise
         mine = [card, ...mine.filter(c => c.id !== id)]
         refreshMine()
         return true
@@ -565,7 +638,7 @@ export function startUI(editor: Editor, tools: Tools): void {
         const day = new Intl.DateTimeFormat(language(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
         return mine.map(card => h("div", { class: "made" },
             h("button", { class: "card", type: "button", "aria-current": card.id === designId ? "true" : null, onclick: () => openMine(card.id) },
-                h("img", { src: card.picture, alt: "" }), h("span", {}, card.title || t("untitled"), h("small", {}, card.id === designId ? t("openNow") : day.format(card.time)))),
+                h("img", { src: card.picture, alt: "" }), h("span", {}, card.title || t("untitled"), h("small", {}, (card.id === designId ? t("openNow") : day.format(card.time)) + ((card.pages ?? 1) > 1 ? ` · ${t("pageCount", String(card.pages))}` : "")))),
             asked === card.id
                 ? h("button", { class: "sure", type: "button", onclick: () => removeMine(card.id) }, t("sureDelete"))
                 : button("x", t("remove"), () => removeMine(card.id))))
@@ -771,7 +844,9 @@ export function startUI(editor: Editor, tools: Tools): void {
     function usedPhotos(): string[] {
         const found = new Set<string | undefined>()
         const visit = (o: FabricObject) => { if (o.kind === "image" && o.assetId) found.add(editor.assets.get(o.assetId)); (o as Group).getObjects?.().forEach(visit) }
+        const visitData = (d: ObjectData) => { if (d.kind === "image" && d.assetId) found.add(editor.assets.get(d.assetId)); d.objects?.forEach(visitData) }
         editor.objects.forEach(visit)
+        editor.pages.forEach((p, i) => { if (i !== editor.pageIndex) p.objects.forEach(visitData) })
         return [...found].filter(Boolean) as string[]
     }
 
@@ -935,12 +1010,74 @@ export function startUI(editor: Editor, tools: Tools): void {
         ]
     }
 
-    // ---- zoom buttons ----
+    // ---- zoom buttons and pages strip ----
     function drawView() {
         const out = h("output", {}, Math.round(editor.zoom * 100) + "%")
         const mode = (id: ToolName, name: string) => button(name, t(id), () => tools.use(id), { "aria-pressed": String(tools.name === id) })
-        $("view")!.replaceChildren(mode("select", "mouse-pointer-2"), mode("pan", "hand"), h("span", { class: "gap" }), button("zoom-out", t("zoomOut"), () => editor.zoomTo(editor.zoom / 1.25)), out, button("zoom-in", t("zoomIn"), () => editor.zoomTo(editor.zoom * 1.25)), button("maximize", t("fit"), () => editor.fit()))
+        const add = button("file-plus", t("addPage"), () => { if (tools.crop) tools.cancelCrop(); editor.addPage() })
+        $("view")!.replaceChildren(mode("select", "mouse-pointer-2"), mode("pan", "hand"), h("span", { class: "gap" }), button("zoom-out", t("zoomOut"), () => editor.zoomTo(editor.zoom / 1.25)), out, button("zoom-in", t("zoomIn"), () => editor.zoomTo(editor.zoom * 1.25)), button("maximize", t("fit"), () => editor.fit()), h("span", { class: "gap" }), add)
         live.zoom = out
+    }
+
+    function drawPages() {
+        const strip = $("pages")!
+        const show = editor.pages.length > 1
+        const toggled = show !== pagesShown
+        pagesShown = show
+        strip.hidden = !show
+        if (!show) {
+            strip.replaceChildren()
+            if (toggled) editor.resize()
+            return
+        }
+        const act = (fn: () => unknown) => () => { if (tools.crop) tools.cancelCrop(); fn() }
+        const list = h("div", { class: "page-list" }, editor.pages.map((st, i) => {
+            const current = i === editor.pageIndex
+            const label = t("pageNumber", String(i + 1))
+            return h("button", { class: "page-thumb", type: "button", title: label, "aria-label": label, "aria-current": current ? "page" : null, onclick: act(() => editor.goTo(i)) },
+                h("img", { src: pageThumbs.get(st) ?? "", alt: "" }), h("span", { class: "num" }, String(i + 1)))
+        }))
+        const actions = h("div", { class: "page-actions" },
+            button("chevron-left", t("movePageLeft"), act(() => editor.movePage(-1)), { disabled: editor.pageIndex === 0 }),
+            button("chevron-right", t("movePageRight"), act(() => editor.movePage(1)), { disabled: editor.pageIndex >= editor.pages.length - 1 }),
+            button("copy", t("duplicatePage"), act(() => editor.copyPage())),
+            button("trash-2", t("deletePage"), act(() => editor.removePage()), { disabled: editor.pages.length <= 1 }))
+        strip.replaceChildren(list, actions)
+        list.querySelector("[aria-current]")?.scrollIntoView?.({ block: "nearest", inline: "nearest" })
+        if (toggled) editor.resize()
+        refreshPageThumbs()
+    }
+
+    function refreshPageThumbs() {
+        if (editor.pages.length <= 1) return
+        if (pageThumbTask) { pageThumbAgain = true; return }
+        const work = async () => {
+            const gen = generation
+            do {
+                pageThumbAgain = false
+                for (let i = 0; i < editor.pages.length; i++) {
+                    if (gen !== generation || editor.pages.length <= 1) return
+                    const st = editor.pages[i]
+                    if (!st || pageThumbs.has(st)) continue
+                    if (i === editor.pageIndex && (editor.active as IText | undefined)?.isEditing) continue
+                    const { width, height } = st.page
+                    const scale = 120 / Math.max(width, height, 1)
+                    let url = ""
+                    try {
+                        const el = i === editor.pageIndex ? editor.render({ scale }) : await editor.renderPage(i, { scale })
+                        url = el.toDataURL("image/webp", .8)
+                    } catch { /* skip broken thumbnail */ }
+                    if (gen !== generation) return
+                    if (url) {
+                        pageThumbs.set(st, url)
+                        const img = $("pages")?.querySelectorAll<HTMLImageElement>(".page-thumb img")[i]
+                        if (img && editor.pages[i] === st) img.src = url
+                    }
+                    await new Promise(r => setTimeout(r))
+                }
+            } while (pageThumbAgain)
+        }
+        pageThumbTask = work().finally(() => { pageThumbTask = null })
     }
 
     // ---- keyboard, drop, paste ----
@@ -963,6 +1100,8 @@ export function startUI(editor: Editor, tools: Tools): void {
         if (e.key === " " && !(e.target as Element).matches?.("button")) { e.preventDefault(); if (!e.repeat) tools.panning = true; return }
         if (e.key === "Enter" && tools.crop) return tools.applyCrop()
         if (e.key === "Enter" && tools.name === "polygon") return tools.finish()
+        if (e.key === "PageUp") { e.preventDefault(); if (tools.crop) tools.cancelCrop(); return void editor.goTo(editor.pageIndex - 1) }
+        if (e.key === "PageDown") { e.preventDefault(); if (tools.crop) tools.cancelCrop(); return void editor.goTo(editor.pageIndex + 1) }
         if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); return editor.remove() }
         const step = (e.shiftKey ? 10 : 1) * Math.max(1, Math.round(editor.page.width / 1000))
         const arrows = ({ ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] } as Record<string, [number, number]>)[e.key]
@@ -1017,7 +1156,9 @@ export function startUI(editor: Editor, tools: Tools): void {
         history()
         saveSoon()
         if ((e as CustomEvent<{ restored?: boolean }>).detail?.restored) { closePopup(); drawBar(); if (state.panel === "page") drawPanel() }
+        else refreshPageThumbs()
     })
+    editor.addEventListener("pages", drawPages)
     editor.addEventListener("view", () => { if (live.zoom) live.zoom.textContent = Math.round(editor.zoom * 100) + "%" })
     editor.addEventListener("tool", () => { closePopup(); drawBar(); drawView(); if (["draw", "shapes"].includes(state.panel!)) drawPanel() })
     editor.addEventListener("options", () => { if (["draw", "shapes"].includes(state.panel!)) drawPanel() })
@@ -1039,6 +1180,6 @@ export function startUI(editor: Editor, tools: Tools): void {
     addEventListener("visibilitychange", () => { if (document.hidden && saving) keepDesign().catch(() => {}) })
     listDesigns().then(list => { mine = [...mine, ...list.filter(card => !mine.some(m => m.id === card.id))]; refreshMine() }).catch(() => {})
         .then(lastDesign).then(async ({ id, project }) => {
-            if (project?.objects?.length && !editor.objects.length) { await openData(project, id ?? newId()); toast(t("restored")) }
+            if ((project?.objects?.length || (Array.isArray(project?.more) && project.more.length > 0)) && !editor.objects.length) { await openData(project, id ?? newId()); toast(t("restored")) }
         }).catch(() => {}).finally(() => { document.documentElement.dataset.ready = "true" })
 }

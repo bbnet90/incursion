@@ -1,9 +1,9 @@
 // The page and its objects. No panels or buttons here: ui.js listens to events.
 import {
-    ActiveSelection, Canvas, FabricImage, FabricObject, Group, IText, Path, Point, Textbox, filters, util
+    ActiveSelection, Canvas, FabricImage, FabricObject, Group, IText, Path, Point, StaticCanvas, Textbox, filters, util
 } from "fabric"
 import type { ImageProps, TMat2D } from "fabric"
-import type { Background, ObjectData, Page, Project, State, XY } from "./types.ts"
+import type { Background, ObjectData, Page, Project, State, Step, XY } from "./types.ts"
 import type { Guide, Rect } from "./snap.ts"
 import { pageSVG, paintPage, safeBackground } from "./gradient.ts"
 import { Photo, dataURL, encode, setPhotoLookup } from "./pictures.ts"
@@ -44,8 +44,17 @@ Path.prototype.shouldCache = function (this: Path): boolean {
 }
 
 const MAX_HISTORY = 80
+const MAX_PAGES = 100
 const MAX_CANVAS_PIXELS = 40_000_000
 const clampZoom = (zoom: number): number => Math.min(16, Math.max(.03, zoom))
+const copyPage = (page: Page): Page => ({
+    ...page,
+    background: page.background && typeof page.background === "object" ? { ...page.background } : page.background
+})
+const validPage = (state: State | undefined): state is State =>
+    Boolean(state) && Array.isArray(state!.objects)
+    && Number.isFinite(state!.page?.width) && state!.page.width > 0
+    && Number.isFinite(state!.page?.height) && state!.page.height > 0
 let counter = 0
 export const newId = (): string => Date.now().toString(36) + (counter++).toString(36)
 
@@ -137,6 +146,19 @@ class PageCanvas extends Canvas {
     }
 }
 
+class OffscreenPage extends StaticCanvas {
+    declare page: Page
+    declare transparent: boolean
+
+    _renderBackground(ctx: CanvasRenderingContext2D): void {
+        if (!this.page.background || this.transparent) return
+        ctx.save()
+        ctx.transform(...this.viewportTransform)
+        paintPage(ctx, this.page.background, this.page.width, this.page.height)
+        ctx.restore()
+    }
+}
+
 export type { PageCanvas }
 export interface Adjustments { brightness: number; contrast: number; saturation: number; blur: number; grayscale: boolean }
 
@@ -144,6 +166,8 @@ export class Editor extends EventTarget {
     declare holder: HTMLElement
     declare canvas: PageCanvas
     declare page: Page
+    declare pages: State[]
+    declare pageIndex: number
     declare assets: Map<string, string>
     declare canvases: Map<string, HTMLCanvasElement>
     declare encodings: Map<string, Promise<string>>
@@ -154,7 +178,7 @@ export class Editor extends EventTarget {
     declare interactive: boolean
     declare ownView?: boolean
     declare restoring?: boolean
-    declare history: State[]
+    declare history: Step[]
     declare cursor: number
     declare busy: Promise<void>
     declare guides: Guide[]
@@ -173,6 +197,8 @@ export class Editor extends EventTarget {
             selectionKey: ["shiftKey", "ctrlKey", "metaKey"], targetFindTolerance: 6, renderOnAddRemove: false
         })
         this.canvas.page = this.page = { width: 1080, height: 1080, background: "#ffffff", grid: false }
+        this.pages = []
+        this.pageIndex = 0
         this.canvas.workspaceColor = "#efeef4"
         this.assets = new Map() // assetId -> data URL, shared by all undo steps
         this.canvases = new Map() // assetId -> live canvas, in least- to most-recently-used order
@@ -773,7 +799,7 @@ export class Editor extends EventTarget {
         const selection = this.active instanceof ActiveSelection ? this.selected : null
         // toObject of a multi-selected item is relative to the selection.
         if (selection) this.canvas.discardActiveObject()
-        const state = { page: { ...this.page }, objects: this.objects.map(o => this.pack(o)) }
+        const state = { page: copyPage(this.page), objects: this.objects.map(o => this.pack(o)) }
         if (selection) this.canvas.setActiveObject(new ActiveSelection(selection, { canvas: this.canvas }))
         return state
     }
@@ -783,8 +809,11 @@ export class Editor extends EventTarget {
         clearTimeout(this.timer!)
         this.timer = null
         if (this.restoring) return
+        const live = this.snapshot()
+        this.pages = this.pages.slice()
+        this.pages[this.pageIndex] = live
         this.history.length = this.cursor + 1
-        this.history.push(this.snapshot())
+        this.history.push({ pages: this.pages.slice(), index: this.pageIndex })
         if (this.history.length > MAX_HISTORY) this.history.shift()
         this.cursor = this.history.length - 1
         this.#dropUnusedAssets()
@@ -799,7 +828,13 @@ export class Editor extends EventTarget {
             if (o.assetId) onPage.add(o.assetId)
             if (o instanceof Group) o.getObjects().forEach(visitObject)
         }
+        const visitData = (data: ObjectData): void => {
+            if (data.assetId) onPage.add(data.assetId)
+            data.objects?.forEach(visitData)
+        }
         this.objects.forEach(visitObject)
+        // Other current pages stay pinned too, while history-only canvases can be evicted when over budget.
+        this.pages.forEach((state, i) => { if (i !== this.pageIndex) state.objects.forEach(visitData) })
         let pixels = 0
         const evictable: [string, HTMLCanvasElement][] = []
         for (const entry of [...this.canvases.entries()].reverse()) {
@@ -818,7 +853,8 @@ export class Editor extends EventTarget {
     #dropUnusedAssets(): void {
         const used = new Set<string>()
         const visit = (data: ObjectData): void => { if (data.assetId) used.add(data.assetId); data.objects?.forEach(visit) }
-        this.history.forEach(state => state.objects.forEach(visit))
+        this.history.forEach(step => step.pages.forEach(state => state.objects.forEach(visit)))
+        this.pages.forEach(state => state.objects.forEach(visit))
         this.clipboard?.forEach(visit)
         const now = Date.now()
         // A photo that is still being placed is not in any step yet.
@@ -835,8 +871,8 @@ export class Editor extends EventTarget {
     }
 
     // The steps before this one belong to another design.
-    forgetBefore(state: State): void {
-        const i = this.history.indexOf(state)
+    forgetBefore(step: Step): void {
+        const i = this.history.indexOf(step)
         if (i < 1 || this.cursor < i) return
         this.history.splice(0, i)
         this.cursor -= i
@@ -846,48 +882,158 @@ export class Editor extends EventTarget {
     get canUndo(): boolean { return this.cursor > 0 || Boolean(this.timer) }
     get canRedo(): boolean { return this.cursor < this.history.length - 1 }
 
-    step(by: number): Promise<void> {
+    #preparePageSwitch(): void {
         this.flushAdjust()
         if ((this.active as IText | undefined)?.isEditing) (this.active as IText).exitEditing()
         if (this.timer) this.commit()
-        const next = this.cursor + by
-        if (next < 0 || next >= this.history.length) return this.busy
-        this.cursor = next
-        return this.restore(this.history[next])
     }
 
-    restore(state: State): Promise<void> {
+    // `place` sets the page list at the same moment as the objects change. Doing it earlier would let an autosave
+    // in between store the old objects under the new page.
+    async #applyLive(state: State, place: () => void): Promise<void> {
+        this.restoring = true
+        clearTimeout(this.adjustTimer!)
+        this.adjustTimer = null
+        this.adjustTarget = null
+        try {
+            const resized = state.page.width !== this.page.width || state.page.height !== this.page.height
+            const objects = await this.unpack(state.objects)
+            this.canvas.discardActiveObject()
+            place()
+            this.canvas.remove(...this.objects)
+            Object.assign(this.page, copyPage(state.page))
+            this.canvas.add(...objects)
+            if (this.layerMode) this.layerId = this.byId(this.layerId)?.uid ?? this.objects.at(-1)?.uid ?? null
+            else if (!this.byId(this.layerId)) this.layerId = null
+            this.refreshLocks()
+            if (resized) this.fit()
+            this.canvas.requestRenderAll()
+        } finally {
+            this.restoring = false
+        }
+        this.emit("selection")
+        this.emit("layers")
+    }
+
+    step(by: number): Promise<void> {
+        this.#preparePageSwitch()
+        const next = this.cursor + by
+        if (next < 0 || next >= this.history.length) return this.busy
+        const from = this.history[this.cursor].pages, to = this.history[next]
+        this.cursor = next
+        // Show the page where something changes, not the one where the older step happened to be made.
+        const changed = to.pages.flatMap((page, i) => page === from[i] ? [] : [i])
+        const here = to.pages.length > from.length || (to.pages.length === from.length && changed.length === 1)
+        return this.restore(here ? { pages: to.pages, index: changed[0] } : to)
+    }
+
+    restore(step: Step): Promise<void> {
         this.busy = this.busy.catch(() => {}).then(async () => {
-            this.restoring = true
-            clearTimeout(this.adjustTimer!)
-            this.adjustTimer = null
-            this.adjustTarget = null
-            try {
-                const resized = state.page.width !== this.page.width || state.page.height !== this.page.height
-                const objects = await this.unpack(state.objects)
-                this.canvas.discardActiveObject()
-                this.canvas.remove(...this.objects)
-                Object.assign(this.page, state.page)
-                this.canvas.add(...objects)
-                if (this.layerMode && !this.byId(this.layerId)) this.layerId = this.objects.at(-1)?.uid ?? null
-                this.refreshLocks()
-                if (resized) this.fit()
-                this.canvas.requestRenderAll()
-            } finally {
-                this.restoring = false
-            }
-            this.emit("selection")
-            this.emit("layers")
+            const pages = step.pages.slice()
+            const index = Math.max(0, Math.min(pages.length - 1, step.index))
+            await this.#applyLive(pages[index], () => { this.pages = pages; this.pageIndex = index })
+            this.emit("pages", { all: true })
             this.emit("change", { restored: true })
         })
         return this.busy
     }
 
+    // ---- pages ----
+    addPage(): Promise<void> {
+        this.#preparePageSwitch()
+        this.busy = this.busy.catch(() => {}).then(async () => {
+            if (this.pages.length >= MAX_PAGES) return
+            this.#preparePageSwitch()
+            const fresh: State = { page: copyPage(this.page), objects: [] }
+            const nextPages = this.pages.slice(), nextIndex = this.pageIndex + 1
+            nextPages[this.pageIndex] = this.snapshot()
+            nextPages.splice(nextIndex, 0, fresh)
+            await this.#applyLive(fresh, () => { this.pages = nextPages; this.pageIndex = nextIndex })
+            this.commit()
+            this.emit("pages", { all: true })
+        })
+        return this.busy
+    }
+
+    copyPage(): Promise<void> {
+        if (this.pages.length >= MAX_PAGES) return this.busy
+        this.#preparePageSwitch()
+        this.busy = this.busy.catch(() => {}).then(async () => {
+            if (this.pages.length >= MAX_PAGES) return
+            this.#preparePageSwitch()
+            const snap = this.snapshot()
+            const cloneData = (data: ObjectData): ObjectData => ({
+                ...data,
+                uid: newId(),
+                ...(data.objects ? { objects: data.objects.map(cloneData) } : {})
+            })
+            const copy: State = { page: copyPage(snap.page), objects: snap.objects.map(cloneData) }
+            const nextPages = this.pages.slice()
+            nextPages[this.pageIndex] = snap
+            const nextIndex = this.pageIndex + 1
+            nextPages.splice(nextIndex, 0, copy)
+            await this.#applyLive(copy, () => { this.pages = nextPages; this.pageIndex = nextIndex })
+            this.commit()
+            this.emit("pages", { all: true })
+        })
+        return this.busy
+    }
+
+    removePage(): Promise<void> {
+        if (this.pages.length <= 1) return this.busy
+        this.#preparePageSwitch()
+        this.busy = this.busy.catch(() => {}).then(async () => {
+            if (this.pages.length <= 1) return
+            this.#preparePageSwitch()
+            const nextPages = this.pages.slice()
+            nextPages.splice(this.pageIndex, 1)
+            const nextIndex = Math.min(this.pageIndex, nextPages.length - 1)
+            await this.#applyLive(nextPages[nextIndex], () => { this.pages = nextPages; this.pageIndex = nextIndex })
+            this.commit()
+            this.emit("pages", { all: true })
+        })
+        return this.busy
+    }
+
+    movePage(by: number): Promise<void> {
+        this.#preparePageSwitch()
+        this.busy = this.busy.catch(() => {}).then(() => {
+            const to = this.pageIndex + by
+            if (to < 0 || to >= this.pages.length || !by) return
+            this.#preparePageSwitch()
+            const nextPages = this.pages.slice()
+            const [moved] = nextPages.splice(this.pageIndex, 1)
+            nextPages.splice(to, 0, moved)
+            this.pages = nextPages
+            this.pageIndex = to
+            this.commit()
+            this.emit("pages", { all: true })
+        })
+        return this.busy
+    }
+
+    goTo(index: number): Promise<void> {
+        if (!Number.isInteger(index) || index < 0 || index >= this.pages.length || index === this.pageIndex) return this.busy
+        this.#preparePageSwitch()
+        this.busy = this.busy.catch(() => {}).then(async () => {
+            if (index < 0 || index >= this.pages.length || index === this.pageIndex) return
+            this.#preparePageSwitch()
+            // An unchanged page stays the same object: undo compares pages, and its small picture is kept.
+            const live = this.snapshot(), pages = this.pages.slice()
+            if (JSON.stringify(live) !== JSON.stringify(pages[this.pageIndex])) pages[this.pageIndex] = live
+            await this.#applyLive(pages[index], () => { this.pages = pages; this.pageIndex = index })
+            this.emit("pages", { index })
+        })
+        return this.busy
+    }
+
     async project(): Promise<Project> {
-        // Read the page and running encodings synchronously before the first await.
-        const state = this.snapshot(), title = this.title ?? "", used = new Set<string>()
+        // Read all pages and running encodings synchronously before the first await.
+        const live = this.snapshot()
+        const pages = this.pages.length ? this.pages.map((p, i) => i === this.pageIndex ? live : p) : [live]
+        const title = this.title ?? "", used = new Set<string>()
         const visit = (data: ObjectData): void => { if (data.assetId) used.add(data.assetId); data.objects?.forEach(visit) }
-        state.objects.forEach(visit)
+        pages.forEach(p => p.objects.forEach(visit))
         const ready: Record<string, string> = {}
         const pending: [string, Promise<string>][] = []
         for (const id of used) {
@@ -901,29 +1047,42 @@ export class Editor extends EventTarget {
         }
         const finished = await Promise.all(pending.map(([id, task]) => task.then(url => [id, url] as const)))
         for (const [id, url] of finished) ready[id] = url
-        return { app: "tasarim-atolyesi", format: 1, title, ...state, assets: ready }
+        if (pages.length === 1) return { app: "tasarim-atolyesi", format: 1, title, ...pages[0], assets: ready }
+        return { app: "tasarim-atolyesi", format: 2, title, ...pages[0], more: pages.slice(1), assets: ready }
     }
 
     async open(project: Project): Promise<void> {
-        if (project?.app !== "tasarim-atolyesi" || project.format !== 1 || !Array.isArray(project.objects)
-            || !(project.page?.width > 0) || !(project.page?.height > 0)) throw new Error("format")
+        if (project?.app !== "tasarim-atolyesi" || (project.format !== 1 && project.format !== 2)) throw new Error("format")
+        const rawPages: State[] = [{ page: project.page, objects: project.objects }]
+        if (project.format === 2) {
+            if (!Array.isArray(project.more)) throw new Error("format")
+            rawPages.push(...project.more)
+        }
+        if (rawPages.length > MAX_PAGES || !rawPages.every(validPage)) throw new Error("format")
+        const incoming = new Map<string, string>()
         for (const [id, src] of Object.entries(project.assets ?? {})) {
             // Only pictures stored in the file itself: opening a file never loads anything from the internet.
-            if (typeof src === "string" && src.startsWith("data:image/")) this.assets.set(id, src)
+            if (typeof src === "string" && src.startsWith("data:image/")) incoming.set(id, src)
         }
+        for (const [id, src] of incoming) this.assets.set(id, src)
         const safe = (data: ObjectData): ObjectData | null => {
+            if (!data || typeof data !== "object") return null
             if (data.type === "Image" && !this.assets.has(data.assetId!)) return null
             const { src, ...rest } = data
-            if (rest.objects) rest.objects = rest.objects.map(safe).filter(Boolean) as ObjectData[]
+            if (rest.objects) rest.objects = Array.isArray(rest.objects) ? rest.objects.map(safe).filter(Boolean) as ObjectData[] : []
             return rest
         }
-        this.title = project.title ?? ""
-        const { width, height, background = null, grid = false } = project.page
-        await this.restore({ page: { width, height, background: safeBackground(background), grid }, objects: project.objects.map(safe).filter(Boolean) as ObjectData[] })
+        const cleanPages: State[] = rawPages.map(p => ({
+            page: { width: p.page.width, height: p.page.height, background: safeBackground(p.page.background), grid: Boolean(p.page.grid) },
+            objects: p.objects.map(safe).filter(Boolean) as ObjectData[]
+        }))
+        this.title = typeof project.title === "string" ? project.title : ""
+        await this.restore({ pages: cleanPages, index: 0 })
         this.history = []
         this.cursor = -1
         this.commit()
         this.fit()
+        this.emit("pages", { all: true })
     }
 
     // The design stays in the middle of the new page.
@@ -959,6 +1118,44 @@ export class Editor extends EventTarget {
             hidden.forEach(o => { o.visible = true })
             c.setViewportTransform(view)
             c.requestRenderAll()
+        }
+    }
+
+    // Renders any page to a canvas without disturbing what is on screen.
+    async renderPage(index: number, { scale = 1, transparent = false }: { scale?: number; transparent?: boolean } = {}): Promise<HTMLCanvasElement> {
+        if (index < 0 || index >= this.pages.length) throw new Error("page")
+        if (index === this.pageIndex) return this.render({ scale, transparent })
+        const state = this.pages[index]
+        const { width, height } = state.page
+        const objects = await this.unpack(state.objects)
+        const off = new OffscreenPage(canvasOf(width, height), { width, height, renderOnAddRemove: false, enableRetinaScaling: false })
+        off.page = state.page
+        off.transparent = transparent
+        try {
+            off.add(...objects)
+            off.viewportTransform = [1, 0, 0, 1, 0, 0]
+            return off.toCanvasElement(scale, { left: 0, top: 0, width, height })
+        } finally {
+            await off.dispose()
+        }
+    }
+
+    async pageToSVG(index: number, transparent = false): Promise<string> {
+        if (index < 0 || index >= this.pages.length) throw new Error("page")
+        if (index === this.pageIndex) return this.toSVG(transparent)
+        const state = this.pages[index]
+        const { width, height, background } = state.page
+        const objects = await this.unpack(state.objects)
+        const off = new OffscreenPage(canvasOf(width, height), { width, height, renderOnAddRemove: false, enableRetinaScaling: false })
+        off.page = state.page
+        off.transparent = transparent
+        try {
+            off.add(...objects)
+            off.viewportTransform = [1, 0, 0, 1, 0, 0]
+            const svg = off.toSVG({ width: width as unknown as string, height: height as unknown as string, viewBox: { x: 0, y: 0, width, height } })
+            return background && !transparent ? svg.replace("</defs>", `</defs>\n${pageSVG(background, width, height)}`) : svg
+        } finally {
+            await off.dispose()
         }
     }
 

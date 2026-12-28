@@ -31,11 +31,11 @@ const inTurn = <T>(action: () => Promise<T>): Promise<T> => (queue = queue.catch
 
 // The design may still be waiting for a picture: it keeps its place in the queue meanwhile.
 // card: { id, title, width, height, time, picture }
-export const saveDesign = (card: Card, project: Promise<Project>): Promise<IDBValidKey> => inTurn(async () => { const ready = await project; return run("readwrite", store => {
-    store.put(ready, "design:" + card.id)
-    store.put(card, "card:" + card.id)
+export const saveDesign = (card: Card | Promise<Card>, project: Promise<Project>): Promise<IDBValidKey> => inTurn(async () => { const [meta, ready] = await Promise.all([card, project]); return run("readwrite", store => {
+    store.put(ready, "design:" + meta.id)
+    store.put(meta, "card:" + meta.id)
     store.delete("last") // the only design of older versions: it has its own place now
-    return store.put(card.id, "current")
+    return store.put(meta.id, "current")
 }) })
 export const deleteDesign = (id: string): Promise<void> => inTurn(() => run("readwrite", store => { store.delete("card:" + id); return store.delete("design:" + id) }))
 export const loadDesign = (id: string): Promise<Project | undefined> => inTurn(() => run<Project | undefined>("readonly", store => store.get("design:" + id)))

@@ -12,7 +12,8 @@ export interface Box extends XY { w: number; h: number }
 /** One object as it is written to a project file. */
 export interface ObjectData { type?: string; assetId?: string; src?: string; fontFamily?: string; objects?: ObjectData[]; [key: string]: unknown }
 export interface State { page: Page; objects: ObjectData[] }
-export interface Project extends State { app: string; format: number; title: string; assets: Record<string, string> }
+export interface Step { pages: State[]; index: number }
+export interface Project extends State { app: string; format: number; title: string; assets: Record<string, string>; more?: State[] }
 
 /** One line of a ready design or of an AI design. */
 export interface TextRow { type: "text"; content: string; x: number; y: number; width: number; h?: number; size?: number; fill: string; font: string; align?: string; bold?: boolean; line?: number }
@@ -22,7 +23,7 @@ export interface Design { name: string; width: number; height: number; backgroun
 export interface Made { id: string; prompt: string; design: Design }
 
 /** A design in the My designs list. */
-export interface Card { id: string; title: string; width: number; height: number; time: number; picture: string }
+export interface Card { id: string; title: string; width: number; height: number; time: number; picture: string; pages?: number }
 
 export type ToolName = "select" | "lasso" | "erase" | "fill" | "pick" | "text" | "pan" | "zoom" | "draw" | "shape" | "polygon"
 export interface ToolOptions {
