@@ -15,7 +15,8 @@ async function run<T>(mode: IDBTransactionMode, action: (store: IDBObjectStore) 
     const db = await database()
     try {
         return await new Promise<T>((resolve, reject) => {
-            const transaction = db.transaction("designs", mode)
+            // "strict": really on the disk before it counts as saved, also when the battery dies a second later
+            const transaction = db.transaction("designs", mode, mode === "readwrite" ? { durability: "strict" } : {})
             const request = action(transaction.objectStore("designs"))
             transaction.oncomplete = () => resolve(request.result)
             transaction.onerror = transaction.onabort = () => reject(transaction.error)

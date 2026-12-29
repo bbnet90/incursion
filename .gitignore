@@ -9,6 +9,7 @@ src-tauri/gen/schemas/
 keystore.properties
 *.apk
 dist-web/
+dist-android/
 models/*.onnx
 
 # Keys and secrets
@@ -19,3 +20,4 @@ models/*.onnx
 *.key
 *.idsig
 *.aab
+src-tauri/gen/android/app/src/main/assets/

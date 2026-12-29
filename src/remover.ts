@@ -101,7 +101,9 @@ function readAndDropPayload(): RemoverPayload {
 function loadRemoverScript(): Promise<void> {
     return new Promise((resolve, reject) => {
         const script = document.createElement("script")
-        script.src = new URL("remover.js", document.baseURI).href
+        // The Android app keeps this big file outside of the page, see src-tauri/src/lib.rs
+        const android = "__TAURI__" in window && /Android/.test(navigator.userAgent)
+        script.src = android ? location.protocol + "//parts.localhost/remover.js" : new URL("remover.js", document.baseURI).href
         script.async = true
         script.onload = () => {
             // Remove tag after execution so retries after failure or idle reload cleanly

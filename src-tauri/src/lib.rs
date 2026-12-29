@@ -3,7 +3,7 @@
 use std::io::Write;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager, path::BaseDirectory};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_fs::{FsExt, OpenOptions};
 
@@ -25,9 +25,29 @@ async fn save_file(app: AppHandle, name: String, data: String) -> Result<bool, S
     Ok(true)
 }
 
+fn read_part(app: &AppHandle) -> Result<Vec<u8>, String> {
+    let file = app.path().resolve("remover.js", BaseDirectory::Resource).map_err(|e| e.to_string())?;
+    let bytes = app.fs().read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    // To read it, Android unpacks it into the cache. Nobody needs those 57 MB afterwards.
+    if let Ok(cache) = app.path().app_cache_dir() { let _ = std::fs::remove_file(cache.join("_assets/remover.js")); }
+    Ok(bytes)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // The background remover is 60 MB. On Android the program is in the APK once for every kind of
+        // processor, so the remover lies beside it and is read only when somebody uses it.
+        .register_asynchronous_uri_scheme_protocol("parts", |context, request, responder| {
+            let app = context.app_handle().clone();
+            let wanted = request.uri().path() == "/remover.js";
+            std::thread::spawn(move || {
+                let found = wanted.then(|| read_part(&app)).and_then(|r| r.map_err(|e| eprintln!("remover.js: {e}")).ok());
+                let answer = tauri::http::Response::builder().header("Content-Type", "text/javascript");
+                let answer = match found { Some(bytes) => answer.status(200).body(bytes), None => answer.status(404).body(vec![]) };
+                if let Ok(answer) = answer { responder.respond(answer); }
+            });
+        })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .invoke_handler(tauri::generate_handler![save_file])

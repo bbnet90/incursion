@@ -168,6 +168,28 @@ const tr: Dict = {
 }
 
 export const words: Record<Lang, Dict> = { en, tr }
+// On a phone or tablet nobody clicks or presses Ctrl. An empty text is left out.
+const touch: Record<Lang, Record<string, string>> = {
+    en: {
+        textHint: "Double-tap any text on the page to change it.",
+        photoHint: "Photos stay on this device. See-through PNGs stay see-through.",
+        shapeHint: "Tap a shape to add it. To draw one yourself, turn on the option below.",
+        polygonHint: "Tap for each corner. Tap the first corner again to finish.",
+        rightClick: "", rename: "Double-tap to rename",
+        cloneHint: "Tap Pick source to choose where to copy from."
+    },
+    tr: {
+        textHint: "Değiştirmek için sayfadaki yazıya çift dokun.",
+        photoHint: "Fotoğraflar bu cihazda kalır. Saydam PNG'ler saydam kalır.",
+        shapeHint: "Eklemek için bir şekle dokun. Kendin çizmek için aşağıdaki seçeneği aç.",
+        polygonHint: "Her köşe için dokun. Bitirmek için ilk köşeye yeniden dokun.",
+        rightClick: "", rename: "Adını değiştirmek için çift dokun",
+        cloneHint: "Kopyalanacak yeri seçmek için Kaynak seç'e dokun."
+    }
+}
+// Android counts too: many phones say that they also have a mouse
+const byTouch = typeof matchMedia === "function" && (matchMedia("(pointer: coarse)").matches || /Android/.test(navigator.userAgent))
+
 let current: Lang = "en"
 
 export const language = (): Lang => current
@@ -175,6 +197,6 @@ export function setLanguage(code?: string | null): void { if (words[code as Lang
 export function t(key: "keys"): string[][]
 export function t(key: string, ...values: string[]): string
 export function t(key: string, ...values: string[]): string | string[][] {
-    const text = words[current][key] ?? en[key] ?? key
+    const text = (byTouch ? touch[current][key] : undefined) ?? words[current][key] ?? en[key] ?? key
     return typeof text === "string" ? text.replace(/\{(\d)\}/g, (_, i) => values[i] ?? "") : text
 }

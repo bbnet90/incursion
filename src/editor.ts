@@ -8,7 +8,7 @@ import type { Guide, Rect } from "./snap.ts"
 import type { Slide, SlideText } from "./pptx.ts"
 import { exportOwnFonts, importOwnFonts, primaryFont } from "./fonts.ts"
 import { bent, colourAt, gradientOf, pageSVG, paintPage, safeBackground, safeTint, shapeGradient, strokeGradient } from "./gradient.ts"
-import { Photo, dataURL, encode, setAreaFilters, setPhotoLookup } from "./pictures.ts"
+import { slowFilters, Photo, dataURL, encode, setAreaFilters, setPhotoLookup } from "./pictures.ts"
 import { DEFAULT_CURVE, isDefaultCurve, safeCurve, safeNum, sharpenMatrix, temperatureMatrix, Tone } from "./tone.ts"
 import type { Curve } from "./tone.ts"
 import { trimBounds } from "./raster.ts"
@@ -1351,7 +1351,7 @@ export class Editor extends EventTarget {
         if (o instanceof Photo && o.previewFilters()) {
             this.adjustTarget = o
             clearTimeout(this.adjustTimer!)
-            this.adjustTimer = setTimeout(() => this.flushAdjust(), 250)
+            this.adjustTimer = setTimeout(() => this.flushAdjust(), slowFilters() ? 600 : 250)
         } else {
             clearTimeout(this.adjustTimer!)
             this.adjustTimer = null
@@ -1423,7 +1423,7 @@ export class Editor extends EventTarget {
         if (o.previewFilters()) {
             this.adjustTarget = o
             clearTimeout(this.adjustTimer!)
-            this.adjustTimer = setTimeout(() => this.flushAdjust(), 250)
+            this.adjustTimer = setTimeout(() => this.flushAdjust(), slowFilters() ? 600 : 250)
         } else {
             clearTimeout(this.adjustTimer!)
             this.adjustTimer = null

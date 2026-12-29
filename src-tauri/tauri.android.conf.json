@@ -1,0 +1,11 @@
+{
+  "build": {
+    "beforeBuildCommand": "npm run build && npm run android:page",
+    "frontendDist": "../dist-android"
+  },
+  "bundle": {
+    "resources": {
+      "../dist/remover.js": "remover.js"
+    }
+  }
+}

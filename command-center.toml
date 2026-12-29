@@ -4,7 +4,7 @@ manifest_version = 1
 [module]
 id = "incursion"
 title = "Incursion"
-version = "0.3.2"
+version = "0.3.3"
 
 [commands]
 panel = ["python", "linux/command_center.py", "panel"]

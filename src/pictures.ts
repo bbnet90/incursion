@@ -18,6 +18,24 @@ export interface PhotoLookup {
 }
 
 const PREVIEW_MAX = 1000
+// A slow phone gets a smaller picture while a slider moves. Learned from the time the steps really take.
+const PREVIEW_MIN = 320, STEP_MS = 24
+let previewSide = PREVIEW_MAX, slowBefore = false
+// Fabric filters on a sheet of 4096 x 4096 and copies all of it, however small the picture is.
+// Previews and small photos get a small sheet of their own: many times faster.
+let smallSheet: WebGLFilterBackend | null = null
+function onSmallSheet(work: () => void): void {
+    const usual = getFilterBackend()
+    if (!(usual instanceof WebGLFilterBackend)) { work(); return }
+    // The browser takes the graphics card away now and then, for example while the app is in the background
+    if (smallSheet?.gl?.isContextLost()) smallSheet = null
+    smallSheet ??= new WebGLFilterBackend({ tileSize: PREVIEW_MAX })
+    if (!smallSheet.gl) { work(); return }
+    setFilterBackend(smallSheet)
+    try { work() } finally { setFilterBackend(usual) }
+}
+/** True when this device needs longer than a moment for the filters of a big photo. */
+export const slowFilters = (): boolean => previewSide < PREVIEW_MAX
 const WORKER_SOURCE = `onmessage=async({data:{id,bitmap,type,quality}})=>{try{const c=new OffscreenCanvas(bitmap.width,bitmap.height),g=c.getContext("2d");if(!g)throw new Error("export");g.drawImage(bitmap,0,0);bitmap.close();const blob=await c.convertToBlob(quality===undefined?{type}:{type,quality});postMessage({id,blob})}catch(e){bitmap.close();postMessage({id,error:String(e)})}}`
 
 let worker: Worker | null = null
@@ -317,8 +335,9 @@ export class Photo extends FabricImage {
         const backend = getFilterBackend(), orig = this._originalElement
         const w = orig ? ("naturalWidth" in orig && orig.naturalWidth) || orig.width : 0, h = orig ? ("naturalHeight" in orig && orig.naturalHeight) || orig.height : 0
         if (!(backend instanceof WebGLFilterBackend) || !backend.gl || Math.max(w, h) <= backend.tileSize) {
-            super.applyFilters(list)
-            applyAreas()
+            const run = (): void => { super.applyFilters(list); applyAreas() }
+            if (backend instanceof WebGLFilterBackend && backend !== smallSheet && w > 0 && h > 0 && Math.max(w, h) <= PREVIEW_MAX) onSmallSheet(run)
+            else run()
             return
         }
         const { gl } = backend, sheet = backend.canvas, usual = backend.tileSize
@@ -334,6 +353,11 @@ export class Photo extends FabricImage {
             this.freeTextures() // hundreds of megabytes for one photo
             sheet.width = sheet.height = usual
         }
+    }
+
+    override removeTexture(key: string): void {
+        super.removeTexture(key)
+        smallSheet?.evictCachesForKey(key)
     }
 
     // The graphics card keeps a copy of every filtered photo until it is told not to. It is made again when needed.
@@ -353,35 +377,47 @@ export class Photo extends FabricImage {
             this.#clearPreview()
             return false
         }
-        if (!this._preview || this._preview.width !== origW || this._preview.height !== origH) {
-            const ratio = PREVIEW_MAX / Math.max(origW, origH)
+        const fresh = !this._preview || this._preview.width !== origW || this._preview.height !== origH
+        if (!this._preview || fresh || Math.max(this._preview.small.width, this._preview.small.height) > previewSide) {
+            const ratio = previewSide / Math.max(origW, origH)
             const pw = Math.max(1, Math.round(origW * ratio))
             const ph = Math.max(1, Math.round(origH * ratio))
             const small = document.createElement("canvas")
             small.width = pw
             small.height = ph
-            small.getContext("2d")!.drawImage(orig, 0, 0, pw, ph)
+            // From the preview before, if there is one: reading the whole photo again takes long
+            small.getContext("2d")!.drawImage(fresh ? orig : this._preview!.small, 0, 0, pw, ph)
+            this.removeTexture(`${this.cacheKey}_preview`) // the graphics card still has the bigger one
             const out = document.createElement("canvas")
             out.width = pw
             out.height = ph
             this._preview = { small, out, width: origW, height: origH }
         }
-        const { small, out } = this._preview
+        const { small, out } = this._preview, began = performance.now()
         if (out.width !== small.width) out.width = small.width
         if (out.height !== small.height) out.height = small.height
         const g = out.getContext("2d")!
         g.setTransform(1, 0, 0, 1, 0, 0)
         g.clearRect(0, 0, out.width, out.height)
         // Use a separate cache key so the small preview texture never collides with the full photo.
-        if (active.length) getFilterBackend().applyFilters(active, small, small.width, small.height, out, `${this.cacheKey}_preview`)
-        else g.drawImage(small, 0, 0)
-        const areaOut = hasAreas ? this._withAreas(out, out.width, out.height, `${this.cacheKey}_preview`) : null
+        let areaOut: HTMLCanvasElement | null = null
+        onSmallSheet(() => {
+            if (active.length) getFilterBackend().applyFilters(active, small, small.width, small.height, out, `${this.cacheKey}_preview`)
+            else g.drawImage(small, 0, 0)
+            if (hasAreas) areaOut = this._withAreas(out, out.width, out.height, `${this.cacheKey}_preview`)
+        })
         this._element = areaOut ?? out
         this._filterScalingX = out.width / origW
         this._filterScalingY = out.height / origH
         this._lastScaleX = 1
         this._lastScaleY = 1
         this.dirty = true
+        // The first step also loads the photo and prepares the graphics card, so it says nothing about the next ones.
+        const took = performance.now() - began
+        // One slow step can be chance, two in a row are the device.
+        const slow = !fresh && took > STEP_MS
+        if (slow && slowBefore) previewSide = Math.max(PREVIEW_MIN, Math.round(Math.max(small.width, small.height) * Math.max(0.5, Math.sqrt(STEP_MS / took))))
+        slowBefore = slow
         return true
     }
 

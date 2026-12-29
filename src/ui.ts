@@ -1170,7 +1170,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
                 tools.name === "erase" && h("p", { class: "hint" }, t("eraseAllHint")),
                 tools.name === "fill" && slider(t("tolerance"), o.tolerance, 0, 150, 5, v => { o.tolerance = v }),
                 ...(tools.name === "gradient" ? [h("h2", {}, t("gradient")), h("p", { class: "hint" }, t("gradientHint")), gradientPart(() => o.blend, spec => { if (typeof spec !== "string") o.blend = spec }, "")]
-                    : [...colorPart(), h("p", { class: "hint" }, t("rightClick"))])
+                    : [...colorPart(), t("rightClick") && h("p", { class: "hint" }, t("rightClick"))])
             ]
         },
         ai: () => {
