@@ -9,6 +9,25 @@ export const FONTS: [string, boolean][] = [
 ]
 export const SYSTEM_FONTS: string[] = ["Arial", "Georgia", "Times New Roman", "Courier New", "Comic Sans MS", "Impact"]
 
+let availableCache: string[] | null = null
+
+export function availableSystemFonts(): string[] {
+    if (availableCache) return availableCache
+    if (typeof document === "undefined") return [...SYSTEM_FONTS]
+    const ctx = document.createElement("canvas").getContext("2d")
+    if (!ctx) return availableCache = []
+    const sample = "mmmmmmmmmmlliWWQ@0123456789"
+    const bases: [string, number][] = (["monospace", "serif"] as const).map(fb => {
+        ctx.font = `72px ${fb}`
+        return [fb, ctx.measureText(sample).width]
+    })
+    availableCache = SYSTEM_FONTS.filter(name => bases.some(([fb, baseWidth]) => {
+        ctx.font = `72px "${name}", ${fb}`
+        return Math.abs(ctx.measureText(sample).width - baseWidth) > 0.01
+    }))
+    return availableCache
+}
+
 export const MAX_FONT_BYTES = 10 * 1024 * 1024
 export const MAX_FONTS = 30
 const MAX_FONT_NAME = 40

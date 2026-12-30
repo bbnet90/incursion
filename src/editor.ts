@@ -426,6 +426,8 @@ const MAX_HISTORY = 80
 const MAX_PAGES = 100
 const MAX_SIDE = 20000 // pixels; a file that asks for more would only crash the app
 const MAX_CANVAS_PIXELS = 40_000_000
+const MAX_RENDER_PIXELS = 100_000_000
+const MAX_RENDER_SIDE = 16_000
 const clampZoom = (zoom: number): number => Math.min(16, Math.max(.03, zoom))
 const copyPage = (page: Page): Page => ({
     ...page,
@@ -437,6 +439,27 @@ const validPage = (state: State | undefined): state is State =>
     && [state!.page?.width, state!.page?.height].every(v => Number.isFinite(v) && v >= 1 && v <= MAX_SIDE)
 // A very flat page made small must keep at least one pixel, or there is no picture at all.
 const pictureScale = (scale: number, { width, height }: Page): number => Math.max(scale, 1 / Math.min(width, height))
+function safePictureScale(scale: number, page: Page): { scale: number; capped: boolean } {
+    const wanted = pictureScale(scale, page)
+    const w = Math.max(1, page.width), h = Math.max(1, page.height)
+    const bySide = MAX_RENDER_SIDE / Math.max(w, h)
+    const byArea = Math.sqrt(MAX_RENDER_PIXELS / (w * h))
+    let limit = Math.min(bySide, byArea)
+    if (wanted <= limit && Math.round(w * wanted) <= MAX_RENDER_SIDE && Math.round(h * wanted) <= MAX_RENDER_SIDE && Math.round(w * wanted) * Math.round(h * wanted) <= MAX_RENDER_PIXELS) {
+        return { scale: wanted, capped: false }
+    }
+    while (Math.ceil(w * limit) > MAX_RENDER_SIDE || Math.ceil(h * limit) > MAX_RENDER_SIDE || Math.ceil(w * limit) * Math.ceil(h * limit) > MAX_RENDER_PIXELS) {
+        const next = Math.min(
+            (Math.max(1, Math.floor(w * limit)) - 1e-6) / w,
+            (Math.max(1, Math.floor(h * limit)) - 1e-6) / h,
+            limit * (1 - 1e-4)
+        )
+        if (next >= limit || next <= 0) break
+        limit = next
+    }
+    const finalScale = Math.max(pictureScale(0, page), Math.min(wanted, limit))
+    return { scale: finalScale, capped: finalScale < wanted - 1e-9 }
+}
 const known = (data: unknown): boolean => { try { return Boolean(classRegistry.getClass(String((data as ObjectData).type))) } catch { return false } }
 let counter = 0
 export const newId = (): string => Date.now().toString(36) + (counter++).toString(36)
@@ -675,6 +698,7 @@ export class Editor extends EventTarget {
             this.emit("transform", { target })
         })
         c.on("object:scaling", ({ target }) => this.emit("transform", { target }))
+        c.on("object:resizing", ({ target }) => this.emit("transform", { target }))
         // Alt + click reaches what lies behind something else.
         let before: FabricObject | undefined
         c.on("mouse:down:before", () => { before = this.active })
@@ -1377,7 +1401,61 @@ export class Editor extends EventTarget {
         o.set({ left: o.left + dx, top: o.top + dy })
         o.setCoords()
         this.canvas.requestRenderAll()
+        this.emit("transform", { target: o })
         this.commitSoon()
+    }
+
+    readBox(o: FabricObject): { x: number; y: number; w: number; h: number; angle: number } {
+        o.setCoords()
+        const r = o.getBoundingRect()
+        const angle = ((o.angle % 360) + 360) % 360
+        return { x: r.left, y: r.top, w: r.width, h: r.height, angle }
+    }
+
+    setBox(o: FabricObject, prop: "x" | "y" | "w" | "h" | "angle", value: number, commit = false): boolean {
+        if (!Number.isFinite(value) || o.userLocked || (o.lockMovementX && o.lockMovementY)) return false
+        if (o instanceof IText && o.isEditing) o.exitEditing()
+        o.setCoords()
+        const r = o.getBoundingRect()
+        if (prop === "x") {
+            if (Math.abs(value) > 50000) return false
+            o.set({ left: o.left + (value - r.left) })
+        } else if (prop === "y") {
+            if (Math.abs(value) > 50000) return false
+            o.set({ top: o.top + (value - r.top) })
+        } else if (prop === "angle") {
+            o.rotate(((value % 360) + 360) % 360)
+        } else {
+            if (value < 1 || value > 50000) return false
+            const cur = prop === "w" ? r.width : r.height
+            if (!(cur > 0)) return false
+            const proportional = o instanceof FabricImage || o instanceof IText || o instanceof Group
+            const rad = (o.angle * Math.PI) / 180
+            const sin = Math.abs(Math.sin(rad)), cos = Math.abs(Math.cos(rad))
+            if (proportional || (sin >= 0.001 && cos >= 0.001)) {
+                const k = value / cur
+                o.set({ scaleX: o.scaleX * k, scaleY: o.scaleY * k })
+                if (o instanceof IText) this.#normalise(o)
+            } else {
+                const useX = (prop === "w") === (cos >= 0.001)
+                const base = useX ? o.width : o.height
+                const curScale = useX ? o.scaleX : o.scaleY
+                if (!(base > 0)) return false
+                const pad = Math.max(0, cur - base * Math.abs(curScale))
+                const nextScale = Math.max(1, value - pad) / base
+                o.set(useX ? { scaleX: nextScale } : { scaleY: nextScale })
+            }
+            o.setCoords()
+            const after = o.getBoundingRect()
+            o.set({ left: o.left + (r.left - after.left), top: o.top + (r.top - after.top) })
+        }
+        o.dirty = true
+        o.setCoords()
+        this.canvas.requestRenderAll()
+        this.emit("transform", { target: o, fromInput: true })
+        if (commit) this.commit()
+        else this.commitSoon()
+        return true
     }
 
     flip(axis: string): void {
@@ -2224,9 +2302,12 @@ export class Editor extends EventTarget {
         const c = this.canvas, view = c.viewportTransform, hidden: FabricObject[] = []
         if (only) for (const o of this.objects) if (!only.includes(o) && o.visible) { hidden.push(o); o.visible = false }
         c.exporting = { transparent }
+        const { scale: s, capped } = safePictureScale(scale, this.page)
         try {
             c.viewportTransform = [1, 0, 0, 1, 0, 0]
-            return c.toCanvasElement(pictureScale(scale, this.page), { left: 0, top: 0, width: this.page.width, height: this.page.height })
+            const el = c.toCanvasElement(s, { left: 0, top: 0, width: this.page.width, height: this.page.height })
+            if (capped) this.emit("hint", { key: "exportCapped", values: [String(el.width), String(el.height)] })
+            return el
         } finally {
             c.exporting = null
             hidden.forEach(o => { o.visible = true })
@@ -2268,10 +2349,13 @@ export class Editor extends EventTarget {
         const off = new OffscreenPage(canvasOf(width, height), { width, height, renderOnAddRemove: false, enableRetinaScaling: false })
         off.page = state.page
         off.transparent = transparent
+        const { scale: s, capped } = safePictureScale(scale, state.page)
         try {
             off.add(...objects)
             off.viewportTransform = [1, 0, 0, 1, 0, 0]
-            return off.toCanvasElement(pictureScale(scale, state.page), { left: 0, top: 0, width, height })
+            const el = off.toCanvasElement(s, { left: 0, top: 0, width, height })
+            if (capped) this.emit("hint", { key: "exportCapped", values: [String(el.width), String(el.height)] })
+            return el
         } finally {
             await off.dispose()
         }

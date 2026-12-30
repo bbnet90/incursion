@@ -58,6 +58,7 @@ export class Tools {
     declare name: ToolName
     declare before: ToolName
     declare options: ToolOptions
+    declare keepShape: boolean
     declare points: XY[] | null
     declare tap: XY | null
     declare pan: XY | null
@@ -111,6 +112,7 @@ export class Tools {
             maskMode: "hide", maskSoftness: 0.5,
             areaMode: "add", areaSoftness: 0.6
         }
+        this.keepShape = false
         this.points = null
         this.tap = null
         this.retouchUid = null
@@ -578,7 +580,7 @@ export class Tools {
         const o = this.shapeObject(shape, b.w, b.h, { flipX: Boolean(b.flipX), flipY: Boolean(b.flipY) })
         const half = o.strokeWidth / 2
         o.set({ left: b.x - half, top: b.y - half })
-        this.use("select")
+        if (!this.keepShape) this.use("select")
         this.editor.add(o)
     }
 
