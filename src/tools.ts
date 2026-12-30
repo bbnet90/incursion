@@ -37,7 +37,9 @@ function nib(points: XY[], size: number): string {
     const list = points.length > 1 ? points : [points[0], { x: points[0].x + .5, y: points[0].y + .5 }]
     let d = ""
     for (let i = 1; i < list.length; i++) {
-        const a = list[i - 1], b = list[i]
+        // All outlines run the same way round: where the pen comes back over its own line, opposite ones would cancel each other
+        const back = dx * (list[i].y - list[i - 1].y) - dy * (list[i].x - list[i - 1].x) < 0
+        const a = list[back ? i : i - 1], b = list[back ? i - 1 : i]
         d += `M ${a.x - dx} ${a.y - dy} L ${a.x + dx} ${a.y + dy} L ${b.x + dx} ${b.y + dy} L ${b.x - dx} ${b.y - dy} Z `
     }
     return d

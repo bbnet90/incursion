@@ -113,6 +113,38 @@ test("every brush leaves one object of the chosen colour under the line", async 
     clean()
 })
 
+test("calligraphy drawn back over itself in one stroke stays", async () => {
+    const ink = (x, y, w, h) => run(([x, y, w, h]) => {
+        const d = studio.editor.render().getContext("2d").getImageData(x, y, w, h).data
+        let k = 0
+        for (let i = 0; i < d.length; i += 4) if (d[i + 2] > d[i] + 60) k++
+        return k / (d.length / 4)
+    }, [x, y, w, h])
+    await use("draw", { brush: "calligraphy", size: 40, color1: "#0000ff", opacity: 1 })
+    await drag([[200, 200], [200, 600]])
+    const once = await ink(180, 250, 40, 300)
+    await drag([[500, 200], [500, 600], [500, 200]])
+    const back = await ink(480, 250, 40, 300)
+    await drag([[800, 200], [800, 600], [800, 200], [800, 600]])
+    const thrice = await ink(780, 250, 40, 300)
+    assert.ok(once > .6, `once ${once}`)
+    assert.ok(Math.abs(back - once) < .05 && Math.abs(thrice - once) < .05, `${once} ${back} ${thrice}`)
+    // Before the mouse is let go it has to be there too
+    await page.mouse.move(...await at(300, 800))
+    await page.mouse.down()
+    for (const x of [700, 300]) await page.mouse.move(...await at(x, 800), { steps: 6 })
+    const [px, py] = await at(500, 800)
+    const seen = await run(([px, py]) => [...document.querySelectorAll("canvas")].some(c => {
+        const b = c.getBoundingClientRect()
+        if (!b.width || px < b.left || px > b.right || py < b.top || py > b.bottom) return false
+        const d = c.getContext("2d")?.getImageData((px - b.left) * c.width / b.width, (py - b.top) * c.height / b.height, 1, 1).data
+        return d && d[3] > 200 && d[2] > d[0] + 60
+    }), [px, py])
+    await page.mouse.up()
+    assert.ok(seen, "the line is seen while it is drawn")
+    clean()
+})
+
 test("the bucket fills a closed drawing, recolours shapes and colours the empty page", async () => {
     await use("fill", { color1: "#ffee00" })
     await click(500, 500)
