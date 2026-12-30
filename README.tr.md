@@ -18,6 +18,13 @@ Linux için basit bir tasarım ve çizim uygulaması: afiş, gönderi, hikâye, 
 
 Her nesneyi istediğin an tutup taşıyabilirsin. Katman katman çalışmayı seviyorsan Katmanlar panelinden **Katman modu**'nu aç.
 
+| | |
+|---|---|
+| ![Bir fotoğrafın renklerini değiştirme](docs/images/photo.jpg) | ![Koyu temada katmanlar](docs/images/layers.png) |
+| ![Şekiller ve renkler](docs/images/shapes.png) | <img src="docs/images/phone.png" alt="Telefonlar için dar görünüm" width="260"> |
+
+Fotoğraf, [Big Buck Bunny](https://peach.blender.org) fragmanından, © Blender Foundation, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).
+
 ## İndir
 
 | | Dosya | Gerekenler |

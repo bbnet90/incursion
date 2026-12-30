@@ -18,6 +18,13 @@ A simple design and drawing app for Linux: posters, posts, stories, slides, logo
 
 Every object can be grabbed and moved at any time. If you prefer to work layer by layer, turn on **Layer mode** in the Layers panel.
 
+| | |
+|---|---|
+| ![Changing the colours of a photo](docs/images/photo.jpg) | ![Layers, in the dark theme](docs/images/layers.png) |
+| ![Shapes and colours](docs/images/shapes.png) | <img src="docs/images/phone.png" alt="The narrow layout for phones" width="260"> |
+
+The photo is from the trailer of [Big Buck Bunny](https://peach.blender.org), © Blender Foundation, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).
+
 ## Download
 
 | | File | Needs |
