@@ -1,3 +1,5 @@
+**English** | [Türkçe](README.tr.md)
+
 # Incursion
 
 A simple design and drawing app for Linux: posters, posts, stories, slides, logos and cards by drag and drop. It works offline, needs no account, and nothing you make leaves your computer unless you use the optional AI menu.
