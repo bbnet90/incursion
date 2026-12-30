@@ -850,7 +850,7 @@ export class Tools {
         mask = growMask(mask, w, h, 1) // reach under the soft edge of the outline
         const line = traceMask(mask, w, h)
         if (!line) return
-        const area = new Path(line, { kind: "fill", name: "fill", fill: color, strokeWidth: 0 })
+        const area = new Path(line, { kind: "fill", name: "fill", fill: color, strokeWidth: 0, opacity: this.options.opacity })
         area.set({ left: area.left / scale, top: area.top / scale, scaleX: 1 / scale, scaleY: 1 / scale })
         if (typeof paint !== "string") this.editor.paint(area, paint)
         this.editor.add(area, { select: false })

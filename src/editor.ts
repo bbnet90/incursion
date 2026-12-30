@@ -920,6 +920,91 @@ export class Editor extends EventTarget {
         this.emit("selection")
     }
 
+    async cutBackgroundById(uid: string, assetId: string | undefined, el: HTMLCanvasElement, wanted = (): boolean => true): Promise<boolean> {
+        const findLive = (list: FabricObject[]): { photo: Photo; groups: Group[] } | null => {
+            for (const o of list) {
+                if (o instanceof Photo && o.uid === uid && o.assetId === assetId) return { photo: o, groups: [] }
+                if (o instanceof Group) {
+                    const hit = findLive(o.getObjects())
+                    if (hit) return { photo: hit.photo, groups: [o, ...hit.groups] }
+                }
+            }
+            return null
+        }
+        const live = findLive(this.objects)
+        if (live) {
+            this.cutBackground(live.photo, el)
+            live.groups.forEach(g => { g.dirty = true })
+            if (live.groups.length) this.canvas.requestRenderAll()
+            return true
+        }
+        const findData = (list: ObjectData[]): ObjectData | undefined => {
+            for (const d of list) {
+                if (d.uid === uid && d.type === "Image" && d.assetId === assetId) return d
+                if (d.objects) {
+                    const hit = findData(d.objects)
+                    if (hit) return hit
+                }
+            }
+            return undefined
+        }
+        const locatePage = (): { index: number; data: ObjectData } | null => {
+            for (let i = 0; i < this.pages.length; i++) {
+                if (i === this.pageIndex) continue
+                const data = findData(this.pages[i].objects)
+                if (data) return { index: i, data }
+            }
+            return null
+        }
+        let found = locatePage()
+        if (!found) return false
+        const prevId = found.data.maskId
+        if (prevId) {
+            const prevUrl = this.assets.get(prevId)
+            const prevEl = this.canvases.get(prevId) ?? (prevUrl ? await loadImage(prevUrl).catch(() => undefined) : undefined)
+            if (!wanted()) return false
+            if (prevEl) {
+                const g = el.getContext("2d")!
+                g.globalCompositeOperation = "destination-in"
+                g.drawImage(prevEl, 0, 0, el.width, el.height)
+                g.globalCompositeOperation = "source-over"
+            }
+            const nowLive = findLive(this.objects)
+            if (nowLive) {
+                nowLive.photo.maskId = this.keepCanvas(el)
+                nowLive.photo.setMask(el)
+                nowLive.groups.forEach(g => { g.dirty = true })
+                this.canvas.requestRenderAll()
+                this.commit()
+                this.emit("selection")
+                return true
+            }
+            found = locatePage()
+            if (!found) return false
+        }
+        const maskId = this.keepCanvas(el)
+        const patch = (data: ObjectData): ObjectData => {
+            if (data.uid === uid && data.type === "Image" && data.assetId === assetId) return { ...data, maskId }
+            if (data.objects) {
+                let changed = false
+                const next = data.objects.map(child => {
+                    const out = patch(child)
+                    if (out !== child) changed = true
+                    return out
+                })
+                if (changed) return { ...data, objects: next }
+            }
+            return data
+        }
+        const nextPages = this.pages.slice()
+        const targetPage = nextPages[found.index]
+        nextPages[found.index] = { ...targetPage, objects: targetPage.objects.map(patch) }
+        this.pages = nextPages
+        this.commit()
+        this.emit("pages", { all: true })
+        return true
+    }
+
     removeMask(target: FabricObject | undefined = this.active): void {
         if (!(target instanceof Photo) || !target.maskId) return
         target.maskId = undefined
@@ -944,9 +1029,10 @@ export class Editor extends EventTarget {
                     if (area.maskId === id && o._areaMasks.get(area.id) === el) o.setAreaMask(area.id, image)
                 }
             }
-            if (o.assetId !== id || o.getElement() !== el && !o.filters?.length) return
+            if (o.assetId !== id || (o._originalElement !== el && o.getElement() !== el)) return
             if (o === this.adjustTarget) this.flushAdjust()
             o.setElement(image, { width: o.width, height: o.height })
+            if (o.filters?.length || o.areas?.length) o.applyFilters()
             o.dirty = true
         }
         this.objects.forEach(visit)
@@ -1194,8 +1280,13 @@ export class Editor extends EventTarget {
         if (!this.clipboard?.length) return
         this.pasteOffset += Math.round(this.page.width * .02)
         const fresh = await this.unpack(this.clipboard)
+        const reid = (o: FabricObject): void => {
+            o.uid = newId()
+            if (o instanceof Group) o.getObjects().forEach(reid)
+        }
         for (const o of fresh) {
-            o.set({ uid: newId(), left: o.left + this.pasteOffset, top: o.top + this.pasteOffset, userLocked: false })
+            reid(o)
+            o.set({ left: o.left + this.pasteOffset, top: o.top + this.pasteOffset, userLocked: false })
             if (this.layerMode) this.layerId = o.uid!
             this.canvas.add(o)
         }
@@ -1327,7 +1418,18 @@ export class Editor extends EventTarget {
         this.canvas.discardActiveObject()
         const items = group.removeAll()
         this.canvas.remove(group)
-        items.forEach((o, i) => { if (!o.uid) o.uid = newId(); this.canvas.insertAt(index + i, o); this.applyLock(o) })
+        const used = new Set<string>()
+        const collect = (o: FabricObject): void => {
+            if (o.uid) used.add(o.uid)
+            if (o instanceof Group) o.getObjects().forEach(collect)
+        }
+        this.objects.forEach(collect)
+        const ensureUnique = (o: FabricObject): void => {
+            if (!o.uid || used.has(o.uid)) o.uid = newId()
+            used.add(o.uid)
+            if (o instanceof Group) o.getObjects().forEach(ensureUnique)
+        }
+        items.forEach((o, i) => { ensureUnique(o); this.canvas.insertAt(index + i, o); this.applyLock(o) })
         this.select(items.filter(o => o.selectable))
         this.commit()
     }
@@ -2052,6 +2154,14 @@ export class Editor extends EventTarget {
         if (!dx && !dy) return
         this.canvas.discardActiveObject()
         for (const o of this.objects) { o.set({ left: o.left + dx, top: o.top + dy }); o.setCoords() }
+        if (this.page.guides) {
+            const shift = (list: number[], delta: number, max: number): number[] =>
+                list.map(v => Math.round(Math.max(0, Math.min(max, v + delta)) * 10) / 10)
+            this.page.guides = {
+                x: shift(this.page.guides.x, dx, width),
+                y: shift(this.page.guides.y, dy, height),
+            }
+        }
         Object.assign(this.page, { width, height })
         this.fit()
         this.commit()

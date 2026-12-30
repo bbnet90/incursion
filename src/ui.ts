@@ -515,9 +515,9 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         try {
             const w = ("naturalWidth" in el && el.naturalWidth) || el.width, high = ("naturalHeight" in el && el.naturalHeight) || el.height
             const mask = await removeBackground(el, w, high, s => { if (cutting) { cutting.state = s; show() } }, stop.signal)
-            const now = editor.byId(uid) // undo and opening a file make new objects
-            if (mine !== generation || !(now instanceof Photo) || now.assetId !== asset) return
-            editor.cutBackground(now, mask)
+            await editor.busy.catch(() => {})
+            if (mine !== generation) return
+            if (!await editor.cutBackgroundById(uid, asset, mask, () => mine === generation)) return
             toast(t("removerDone"))
         } catch (error) {
             if ((error as Error).name !== "AbortError") { console.warn(error); toast(t((error as Error).message === "missing" ? "removerMissing" : "removerFailed")) }
@@ -734,7 +734,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
     async function pptxOf(pages: State[], title: string, editableText: boolean, still: () => void): Promise<Blob> {
         const slides = [], first = pages[0].page
         for (const i of pages) { slides.push(fitSlide(await editor.pageToSlide(i, editableText), i.page, first)); still() }
-        return makePPTX(slides, first.width, first.height, title)
+        return makePPTX(slides, first.width, first.height, title, language() === "tr" ? "tr-TR" : "en-US")
     }
 
     let downloading = false
@@ -1706,7 +1706,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
             const toggle = (name: string, label: string, prop: "fontWeight" | "fontStyle" | "underline" | "linethrough", on: string | number | boolean, off: string | number | boolean) => {
                 // While some letters are marked, the button is about those letters.
                 const isOn = () => o.isEditing && o.selectionStart !== o.selectionEnd ? o.getSelectionStyles(o.selectionStart, o.selectionEnd, true).every(s => (s[prop] ?? o[prop]) === on) : o[prop] === on
-                return button(name, label, () => { editor.update({ [prop]: isOn() ? off : on }); drawBar() }, { "aria-pressed": String(isOn()) })
+                return button(name, label, () => { editor.update({ [prop]: isOn() ? off : on }); drawBar() }, { "aria-pressed": String(isOn()), onmousedown: (e: MouseEvent) => e.preventDefault() })
             }
             const lines = o.text.split("\n").filter(l => l.trim().length > 0)
             const isList = lines.length > 0 && lines.every(l => l.startsWith("• "))
@@ -1788,7 +1788,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         ]
     }
 
-    function curvePart(initial: Curve) {
+    function curvePart(initial: Curve, onchange: (curve: Curve) => void) {
         let curve = safeCurve(initial)
         const ns = "http://www.w3.org/2000/svg"
         const board = document.createElementNS(ns, "svg")
@@ -1827,7 +1827,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
             const btn = handles[i]
             btn.style.top = ((1 - clamped) * 100) + "%"
             btn.setAttribute("aria-valuenow", String(Math.round(clamped * 100)))
-            editor.adjust({ curve: [...curve] as Curve })
+            onchange([...curve] as Curve)
         }
         for (let i = 0; i < 3; i++) {
             let dragging = false
@@ -1891,7 +1891,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
                 slider(t("whites"), Math.round(a.whites * 100), -100, 100, 1, v => set({ whites: v / 100 })),
                 slider(t("midtones"), Math.round(a.midtones * 100), -100, 100, 1, v => set({ midtones: v / 100 })),
                 slider(t("sharpness"), Math.round(a.sharpness * 100), 0, 100, 1, v => set({ sharpness: v / 100 })),
-                curvePart(a.curve),
+                curvePart(a.curve, curve => set({ curve })),
             )
             wrap.replaceChildren(
                 looksPart(o, get().look, set),
@@ -1977,7 +1977,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
 
     function outlinePart(o: FabricObject) {
         return [h("div", { class: "row" }, t("outlineColor"), colorInput(t("outlineColor"), o.stroke, c => editor.update({ stroke: c, strokeWidth: o.strokeWidth || Math.max(2, Math.round(editor.page.width * .004)) }), true)),
-            slider(t("outlineSize"), o.stroke ? o.strokeWidth : 0, 0, 80, 1, v => editor.update(o.fill === null && !v ? { strokeWidth: 1 } : { strokeWidth: v, stroke: v ? o.stroke || "#16211d" : o.stroke, paintFirst: o instanceof IText ? "stroke" : "fill" }))]
+            slider(t("outlineSize"), o.stroke ? o.strokeWidth : 0, 0, 80, 1, v => editor.update((!o.fill || o.fill === "transparent") && !v ? { strokeWidth: 1 } : { strokeWidth: v, stroke: v ? o.stroke || "#16211d" : o.stroke, paintFirst: o instanceof IText ? "stroke" : "fill" }))]
     }
 
     function shadowPart(o: FabricObject) {
@@ -2455,6 +2455,11 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         saveSoon()
         if ((e as CustomEvent<{ restored?: boolean }>).detail?.restored) {
             if (["clone", "heal", "mask", "area"].includes(tools.name) && !tools.retouchTarget) tools.use("select")
+            else if (tools.name === "area" && tools.retouchTarget && !tools.retouchTarget.areas?.some(a => a.id === tools.areaId)) {
+                const next = tools.retouchTarget.areas?.at(-1)
+                if (next) tools.startArea(tools.retouchTarget, next.id)
+                else tools.finishRetouch()
+            }
             closePopup(); drawBar(); drawRulers(); if (state.panel === "page") drawPanel()
         }
         else refreshPageThumbs()
