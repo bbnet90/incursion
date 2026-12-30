@@ -27,6 +27,7 @@
     "@fontsource/poppins": "^6.0.0",
     "@fontsource/space-grotesk": "^6.0.1",
     "@tauri-apps/cli": "^2.13.1",
+    "ag-psd": "34.2.8",
     "esbuild": "^0.28.2",
     "fabric": "^7.4.0",
     "lucide-static": "^1.96.0",

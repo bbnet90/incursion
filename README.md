@@ -10,6 +10,7 @@ A simple design and drawing app for Linux: posters, posts, stories, slides, logo
 - **Draw:** 14 brushes, eraser, paint bucket, gradient tool, colour picker, free select, polygon; everything except texts and photos stays sharp at every zoom
 - **Photos:** remove the background on your own device, change only a painted area (brighter here, greener there, sharper elsewhere), crop, cut out by hand, put inside a shape, clone stamp, spot healing, layer mask, brightness, contrast, tone curve, blur, ready looks. See-through PNGs stay see-through
 - **Save:** PNG, JPG, WebP, SVG, PDF and PowerPoint (texts stay editable), all pages at once, plus a project file you can edit again later
+- **Photoshop files:** open a `.psd` with its layers; simple texts stay editable. Layer effects and adjustment layers are not shown, and the app says how many there were
 - **My designs:** every design is kept by itself and comes back after a restart
 - **AI (optional):** describe a small design and get it as editable text and shapes
 - English and Turkish, light and dark, keyboard shortcuts, two-finger zoom on touch screens
@@ -117,4 +118,4 @@ The code is TypeScript. `npm run build` checks the types and puts everything int
 
 ## License
 
-[MIT](LICENSE). The app also contains [Fabric.js](https://fabricjs.com) (MIT), [Lucide](https://lucide.dev) icons (ISC) and fonts from [Fontsource](https://fontsource.org) under the SIL Open Font License: see [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt).
+[MIT](LICENSE). The app also contains [Fabric.js](https://fabricjs.com) (MIT), [ag-psd](https://github.com/Agamnentzar/ag-psd) (MIT), [Lucide](https://lucide.dev) icons (ISC) and fonts from [Fontsource](https://fontsource.org) under the SIL Open Font License: see [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt).

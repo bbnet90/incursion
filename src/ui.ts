@@ -4,6 +4,7 @@ import { exportOwnFonts, FONTS, availableSystemFonts, addOwnFont, importOwnFonts
 import { language, setLanguage, t } from "./i18n.ts"
 import { angleOf, cleanBlend, colourAt, DIRECTIONS, firstColor, gradientOf, GRADIENTS, MAX_STOPS, MAX_TURNS, reversed, stopsOf } from "./gradient.ts"
 import { icon } from "./icons.ts"
+import { isPSD, matchFont, readPSDFile } from "./psd.ts"
 import { SHAPES, shapePath } from "./shapes.ts"
 import { fitRect } from "./snap.ts"
 import { deleteDesign, lastDesign, listDesigns, allSaved, setCurrent, loadDesign, loadMade, saveDesign, saveMade } from "./store.ts"
@@ -884,7 +885,63 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         }
     }
 
+    // The layers of a Photoshop file as photos and texts on a page of the same size
+    async function readPSD(file: File): Promise<{ project: Project; notes: string[] }> {
+        const psd = readPSDFile(await file.arrayBuffer()), assets: Record<string, string> = {}, objects: ObjectData[] = [], strange = new Set<string>()
+        const families = [...ownFontNames(), ...FONTS.map(f => f[0]), ...availableSystemFonts()]
+        for (const l of psd.layers) {
+            const middle = new Point(l.left + l.canvas.width / 2, l.top + l.canvas.height / 2)
+            let o: FabricObject
+            if (l.text) {
+                const x = l.text, family = matchFont(x.font, families) ?? "Inter"
+                if (x.font && !matchFont(x.font, families)) strange.add(x.font)
+                await fontReady(family)
+                const made = editor.text(x.content, {
+                    fontFamily: family, fontSize: x.size, fill: x.fill, textAlign: x.align, width: 20000, fontWeight: x.bold ? "bold" : "normal", fontStyle: x.italic ? "italic" : "normal",
+                    underline: x.underline, linethrough: x.strike, charSpacing: x.spacing, ...(x.line ? { lineHeight: x.line / 1.13 } : {})
+                })
+                // As wide as its longest line: the line breaks of the file stay
+                let longest = 0
+                for (let n = 0; n < made._textLines.length; n++) longest = Math.max(longest, made.getLineWidth(n))
+                made.set({ width: x.box?.width ?? Math.ceil(longest) + 2 })
+                made.initDimensions()
+                if (Math.abs(x.angle) > .05) made.rotate(x.angle)
+                if (x.box) made.setPositionByOrigin(new Point(x.box.x, x.box.y), "left", "top")
+                else made.setPositionByOrigin(middle, "center", "center")
+                o = made
+            } else {
+                const src = l.canvas.toDataURL("image/png"), photo = await editor.image(src, { name: l.name || t("image"), left: l.left, top: l.top })
+                assets[photo.assetId!] = src
+                o = photo
+            }
+            o.set({ opacity: l.opacity, visible: !l.hidden, globalCompositeOperation: l.blend })
+            if (l.name) o.name = l.name
+            objects.push(editor.pack(o))
+        }
+        const notes: string[] = []
+        if (psd.lost.length) notes.push(t("psdLost", String(psd.lost.length)))
+        if (strange.size) notes.push(t("psdFonts", [...strange].slice(0, 4).join(", ")))
+        const page = { width: psd.width, height: psd.height, background: null, grid: false } as State["page"]
+        return { project: { app: "tasarim-atolyesi", format: 1, title: file.name.replace(/\.psd$/i, ""), page, objects, assets }, notes }
+    }
+
+    async function openPSD(file: File) {
+        const turn = ++generation
+        showProgress(t("psdOpening"))
+        await new Promise(r => setTimeout(r, 30))
+        try {
+            const { project, notes } = await readPSD(file)
+            if (turn !== generation) return
+            await openData(project)
+            if (notes.length) toast(notes.join(" "))
+        } catch (error) {
+            console.warn(error)
+            if (turn === generation) toast(t("psdFailed"))
+        } finally { showProgress(null) }
+    }
+
     async function openProject(file: File) {
+        if (isPSD(file.name)) return openPSD(file)
         try {
             const turn = ++generation, text = await file.text()
             if (turn === generation) await openData(await readProject(text))
@@ -2403,7 +2460,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         const at = $("holder")!.contains(e.target as Node) ? editor.canvas.getScenePoint(e) : null
         if (id) return at && addShape(id, at)
         if (made) return at && placeMade(made, at)
-        const project = files.find(f => f.name.endsWith(".json"))
+        const project = files.find(f => f.name.endsWith(".json") || isPSD(f.name))
         if (project) openProject(project)
         else {
             const hit = at && files.length === 1 ? editor.objectAt(at) : undefined
