@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { after, before, test } from "node:test"
 import { firefox } from "playwright"
 
-const file = "file://" + new URL("../dist/tasarim-atolyesi.html", import.meta.url).pathname
+const file = "file://" + new URL("../dist/incursion.html", import.meta.url).pathname
 let browser
 before(async () => { browser = await firefox.launch() })
 after(() => browser.close())
@@ -55,6 +55,6 @@ test("only the Android page may load the background remover from the app", () =>
     execFileSync("node", ["src-tauri/page.mjs"], { cwd: new URL("..", import.meta.url) })
     const rule = f => readFileSync(new URL(f, import.meta.url), "utf8").match(/script-src[^;]*/)[0]
     assert.match(rule("../dist-android/tasarim-atolyesi.html"), /https:\/\/parts\.localhost/)
-    assert.doesNotMatch(rule("../dist/tasarim-atolyesi.html"), /localhost/)
+    assert.doesNotMatch(rule("../dist/incursion.html"), /localhost/)
     assert.ok(!existsSync(new URL("../dist-android/remover.js", import.meta.url)), "it would be in the app twice again")
 })

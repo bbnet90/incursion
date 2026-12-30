@@ -48,9 +48,9 @@ npm run build
 ./linux/install.sh
 ```
 
-`dist/tasarim-atolyesi.html` dosyasını tarayıcıda da açabilirsin. Tarayıcı ve uygulama, otomatik kayıtlarını ayrı tutar.
+`dist/incursion.html` dosyasını tarayıcıda da açabilirsin. Tarayıcı ve uygulama, otomatik kayıtlarını ayrı tutar.
 
-Dosya ve paket adlarında hâlâ uygulamanın ilk adı olan `tasarim-atolyesi` geçer: değiştirilseydi uygulama kayıtlı tasarımlara ulaşamazdı.
+Uygulamanın ilk adı `tasarim-atolyesi` idi. Kayıtlı tasarımlara ulaşılabilsin diye kurulu klasör, Android paketi ve proje dosyaları içeride bu adı korur.
 
 ## Terminalden: betikler ve yapay zekâ yardımcıları için
 

@@ -193,8 +193,9 @@ def main():
     with tempfile.TemporaryDirectory() as folder:
         app = Path(folder, "app")
         app.mkdir()
-        for source in ["linux/tasarim-atolyesi.py", "dist/tasarim-atolyesi.html", "docs/design-files.md"]:
-            (app / Path(source).name).write_bytes((ROOT / source).read_bytes())
+        # The names that linux/install.sh gives them
+        for source, name in [("linux/incursion.py", "tasarim-atolyesi.py"), ("dist/incursion.html", "tasarim-atolyesi.html"), ("docs/design-files.md", "design-files.md")]:
+            (app / name).write_bytes((ROOT / source).read_bytes())
         env = {**os.environ, "XDG_DATA_HOME": folder + "/data", "XDG_CACHE_HOME": folder + "/cache", "APP": str(app / "tasarim-atolyesi.py")}
         for step, expected in STEPS:
             began = time.monotonic()

@@ -48,9 +48,9 @@ npm run build
 ./linux/install.sh
 ```
 
-You can also open `dist/tasarim-atolyesi.html` in a browser. The browser and the app keep separate autosaves.
+You can also open `dist/incursion.html` in a browser. The browser and the app keep separate autosaves.
 
-The file and package names still say `tasarim-atolyesi`, the first name of the app: changing them would cut the app off from saved designs.
+The app was first called `tasarim-atolyesi`. The installed folder, the Android package and the project files keep that name inside, so that saved designs stay within reach.
 
 ## From the terminal, for scripts and AI assistants
 

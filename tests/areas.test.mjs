@@ -4,7 +4,7 @@ import { existsSync } from "node:fs"
 import { after, before, beforeEach, test } from "node:test"
 import { firefox } from "playwright"
 
-const file = "file://" + new URL("../dist/tasarim-atolyesi.html", import.meta.url).pathname
+const file = "file://" + new URL("../dist/incursion.html", import.meta.url).pathname
 let browser, page, errors
 const run = (f, a) => page.evaluate(f, a)
 const wait = () => page.waitForTimeout(350)

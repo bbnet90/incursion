@@ -1,6 +1,6 @@
 # Incursion: specification
 
-One offline HTML file (dist/tasarim-atolyesi.html) opened with file:// in Firefox or Chrome. The same page also runs in a small Linux app window (GTK and WebKit). No server, no network, no framework. TypeScript (ES2022) plus Fabric.js 7 (inlined). Turkish and English with a switch, light and dark theme.
+One offline HTML file (dist/incursion.html) opened with file:// in Firefox or Chrome. The same page also runs in a small Linux app window (GTK and WebKit). No server, no network, no framework. TypeScript (ES2022) plus Fabric.js 7 (inlined). Turkish and English with a switch, light and dark theme.
 
 ## Object model
 - Everything placed on the page (text, photo, shape, brush stroke, filled area) is its own Fabric object. With the Select tool any object can be grabbed and moved at any time.

@@ -1,4 +1,4 @@
-// Puts everything in one file: dist/tasarim-atolyesi.html
+// Puts everything in one file: dist/incursion.html
 import { build } from "esbuild"
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises"
 import { FONTS } from "./src/fonts.ts"
@@ -23,8 +23,8 @@ const script = outputFiles[0].text.replaceAll("</script", "<\\/script")
 await mkdir("dist", { recursive: true })
 const version = JSON.parse(await readFile("package.json", "utf8")).version
 const html = page.replace("/*VERSION*/", version).replace("/*FONTS*/", () => fonts).replace("/*CSS*/", () => css).replace("/*JS*/", () => script)
-await writeFile("dist/tasarim-atolyesi.html", html)
-console.log(`dist/tasarim-atolyesi.html ${(html.length / 1e6).toFixed(1)} MB`)
+await writeFile("dist/incursion.html", html)
+console.log(`dist/incursion.html ${(html.length / 1e6).toFixed(1)} MB`)
 
 // The background remover is a file of its own: 60 MB that most people need only now and then.
 const model = "models/isnet-w8.onnx", have = f => stat(f).then(s => s, () => null)

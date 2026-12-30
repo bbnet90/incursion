@@ -1,7 +1,7 @@
 // Makes dist-web/ from the finished page: a folder that any web host can serve. Nothing is published here.
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises"
 
-let html = await readFile("dist/tasarim-atolyesi.html", "utf8")
+let html = await readFile("dist/incursion.html", "utf8")
 const swap = (from, to) => {
     if (html.split(from).length !== 2) throw new Error("web/build.mjs: not found once: " + from)
     html = html.replace(from, () => to)
