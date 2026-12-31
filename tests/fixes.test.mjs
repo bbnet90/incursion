@@ -7,7 +7,7 @@ import { join } from "node:path"
 import { gzipSync } from "node:zlib"
 import { firefox } from "playwright"
 
-const file = "file://" + new URL("../dist/tasarim-atolyesi.html", import.meta.url).pathname
+const file = "file://" + new URL("../dist/incursion.html", import.meta.url).pathname
 let browser, page, dir, errors
 
 before(async () => { browser = await firefox.launch(); dir = await mkdtemp(join(tmpdir(), "atolye-")) })
