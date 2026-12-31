@@ -60,6 +60,7 @@ export class Tools {
     declare name: ToolName
     declare before: ToolName
     declare options: ToolOptions
+    declare keepShape: boolean
     declare points: XY[] | null
     declare tap: XY | null
     declare pan: XY | null
@@ -113,6 +114,7 @@ export class Tools {
             maskMode: "hide", maskSoftness: 0.5,
             areaMode: "add", areaSoftness: 0.6
         }
+        this.keepShape = false
         this.points = null
         this.tap = null
         this.retouchUid = null
@@ -580,7 +582,7 @@ export class Tools {
         const o = this.shapeObject(shape, b.w, b.h, { flipX: Boolean(b.flipX), flipY: Boolean(b.flipY) })
         const half = o.strokeWidth / 2
         o.set({ left: b.x - half, top: b.y - half })
-        this.use("select")
+        if (!this.keepShape) this.use("select")
         this.editor.add(o)
     }
 
@@ -852,7 +854,7 @@ export class Tools {
         mask = growMask(mask, w, h, 1) // reach under the soft edge of the outline
         const line = traceMask(mask, w, h)
         if (!line) return
-        const area = new Path(line, { kind: "fill", name: "fill", fill: color, strokeWidth: 0 })
+        const area = new Path(line, { kind: "fill", name: "fill", fill: color, strokeWidth: 0, opacity: this.options.opacity })
         area.set({ left: area.left / scale, top: area.top / scale, scaleX: 1 / scale, scaleY: 1 / scale })
         if (typeof paint !== "string") this.editor.paint(area, paint)
         this.editor.add(area, { select: false })

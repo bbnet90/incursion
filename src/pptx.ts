@@ -51,7 +51,7 @@ export function fitSlide(slide: Slide, from: { width: number; height: number }, 
     }) }
 }
 
-export function makePPTX(slides: Slide[], width: number, height: number, title: string): Blob {
+export function makePPTX(slides: Slide[], width: number, height: number, title: string, lang = "en-US"): Blob {
     if (!slides.length) throw new Error("pages")
     // PowerPoint takes slides from 1 to 56 inches: a very big or very small page keeps its shape and gets another size.
     const natural = pointsOf(width, height)[0] / width * 12700
@@ -69,7 +69,7 @@ export function makePPTX(slides: Slide[], width: number, height: number, title: 
         const wrap = o.align.startsWith("justify") ? "square" : "none"
         const fill = "from" in o.fill ? gradient(o.fill, o.opacity) : `<a:solidFill>${colour(o.fill.rgb, o.fill.alpha * o.opacity)}</a:solidFill>`
         const size = Math.max(100, Math.min(400000, Math.round(points(o.size) * 100)))
-        const look = (tag: string): string => `<a:${tag} lang="tr-TR" sz="${size}" b="${o.bold ? 1 : 0}" i="${o.italic ? 1 : 0}"${o.underline ? ' u="sng"' : ""}${o.strike ? ' strike="sngStrike"' : ""}${o.spacing ? ` spc="${Math.round(points(o.size) * o.spacing / 10)}"` : ""} dirty="0">${fill}<a:latin typeface="${escape(o.font)}"/><a:ea typeface="${escape(o.font)}"/><a:cs typeface="${escape(o.font)}"/></a:${tag}>`
+        const look = (tag: string): string => `<a:${tag} lang="${escape(lang)}" sz="${size}" b="${o.bold ? 1 : 0}" i="${o.italic ? 1 : 0}"${o.underline ? ' u="sng"' : ""}${o.strike ? ' strike="sngStrike"' : ""}${o.spacing ? ` spc="${Math.round(points(o.size) * o.spacing / 10)}"` : ""} dirty="0">${fill}<a:latin typeface="${escape(o.font)}"/><a:ea typeface="${escape(o.font)}"/><a:cs typeface="${escape(o.font)}"/></a:${tag}>`
         const align = o.align === "center" ? "ctr" : o.align === "right" ? "r" : o.align.startsWith("justify") ? "just" : "l"
         const paragraphs = o.paragraphs.map(lines => `<a:p><a:pPr algn="${align}"><a:lnSpc><a:spcPts val="${Math.min(158400, Math.round(points(line) * 100))}"/></a:lnSpc><a:spcBef><a:spcPts val="0"/></a:spcBef><a:buNone/></a:pPr>`
             + lines.map(text => text ? `<a:r>${look("rPr")}<a:t>${escape(text)}</a:t></a:r>` : "").join(`<a:br>${look("rPr")}</a:br>`) + `${look("endParaRPr")}</a:p>`).join("")

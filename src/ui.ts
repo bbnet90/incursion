@@ -1,9 +1,10 @@
 // Buttons, panels and the bar of the selected object.
 import { FabricImage, Group, IText, Path, Point, Shadow } from "fabric"
-import { exportOwnFonts, FONTS, SYSTEM_FONTS, addOwnFont, importOwnFonts, loadStoredFonts, ownFontNames, primaryFont, removeOwnFont } from "./fonts.ts"
+import { exportOwnFonts, FONTS, availableSystemFonts, addOwnFont, importOwnFonts, loadStoredFonts, ownFontNames, primaryFont, removeOwnFont } from "./fonts.ts"
 import { language, setLanguage, t } from "./i18n.ts"
 import { angleOf, cleanBlend, colourAt, DIRECTIONS, firstColor, gradientOf, GRADIENTS, MAX_STOPS, MAX_TURNS, reversed, stopsOf } from "./gradient.ts"
 import { icon } from "./icons.ts"
+import { isPSD, matchFont, readPSDFile } from "./psd.ts"
 import { SHAPES, shapePath } from "./shapes.ts"
 import { fitRect } from "./snap.ts"
 import { deleteDesign, lastDesign, listDesigns, allSaved, setCurrent, loadDesign, loadMade, saveDesign, saveMade } from "./store.ts"
@@ -36,6 +37,7 @@ interface Props extends Record<string, unknown> {
     onchange?: (e: Event) => void
     onsubmit?: (e: SubmitEvent) => void
     onkeydown?: (e: KeyboardEvent) => void
+    onfocus?: (e: FocusEvent) => void
     onblur?: (e: FocusEvent) => void
     ondblclick?: (e: MouseEvent) => void
     ondragstart?: (e: DragEvent) => void
@@ -61,8 +63,9 @@ interface NativeWindow {
 }
 /** Parts of the screen that change without being drawn again, and what was drawn last. */
 interface Live {
-    undo?: HTMLButtonElement; redo?: HTMLButtonElement; zoom?: HTMLOutputElement
+    undo?: HTMLButtonElement; redo?: HTMLButtonElement; zoom?: HTMLOutputElement; download?: HTMLButtonElement
     barFor?: string; barLanguage?: string; thumbsStarted?: boolean; warned?: boolean
+    syncPos?: (force?: boolean) => void
 }
 interface EditorState { panel: string | null; type: string; scale: number; transparent: boolean; editableText: boolean; quality: number; drawShapes: boolean; pages: "this" | "all" | null }
 
@@ -304,8 +307,10 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
 
     function closePopup() {
         closePicker()
-        popup?.box.remove()
-        popup?.anchor.setAttribute("aria-expanded", "false")
+        if (!popup) return
+        live.syncPos = undefined
+        popup.box.remove()
+        popup.anchor.setAttribute("aria-expanded", "false")
         popup = null
     }
 
@@ -515,9 +520,9 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         try {
             const w = ("naturalWidth" in el && el.naturalWidth) || el.width, high = ("naturalHeight" in el && el.naturalHeight) || el.height
             const mask = await removeBackground(el, w, high, s => { if (cutting) { cutting.state = s; show() } }, stop.signal)
-            const now = editor.byId(uid) // undo and opening a file make new objects
-            if (mine !== generation || !(now instanceof Photo) || now.assetId !== asset) return
-            editor.cutBackground(now, mask)
+            await editor.busy.catch(() => {})
+            if (mine !== generation) return
+            if (!await editor.cutBackgroundById(uid, asset, mask, () => mine === generation)) return
             toast(t("removerDone"))
         } catch (error) {
             if ((error as Error).name !== "AbortError") { console.warn(error); toast(t((error as Error).message === "missing" ? "removerMissing" : "removerFailed")) }
@@ -595,7 +600,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         const title = h("input", { class: "title", type: "text", maxlength: 80, placeholder: t("untitled"), "aria-label": t("untitled"), value: editor.title ?? "", oninput: e => { editor.title = (e.target as HTMLInputElement).value; saveSoon() } })
         const help: HTMLButtonElement = button("circle-question-mark", t("help"), () => openPopup(help, "help", h("h2", {}, t("help")),
             h("dl", { class: "keys" }, t("keys").flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]))))
-        const down: HTMLButtonElement = h("button", { class: "main", type: "button", "aria-expanded": "false", onclick: () => openPopup(down, "download", downloadBox()) }, svg("download"), t("download"))
+        const down: HTMLButtonElement = h("button", { class: "main", type: "button", disabled: downloading, "aria-expanded": "false", onclick: () => openPopup(down, "download", downloadBox()) }, svg("download"), t("download"))
         $("top")!.replaceChildren(
             h("span", { class: "brand" }, t("appName")),
             button("folder-open", t("openProject"), () => $("project")!.click(), { text: "word" }),
@@ -603,7 +608,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
             undo, redo, title, help,
             h("button", { class: "icon", type: "button", title: language() === "en" ? "Türkçe" : "English", "aria-label": language() === "en" ? "Türkçe" : "English", onclick: () => changeLanguage(language() === "en" ? "tr" : "en") }, svg("languages"), language() === "en" ? "TR" : "EN"),
             button(dark ? "sun" : "moon", t(dark ? "light" : "dark"), () => setTheme(dark ? "light" : "dark")), down)
-        Object.assign(live, { undo, redo })
+        Object.assign(live, { undo, redo, download: down })
         history()
     }
 
@@ -659,7 +664,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
                 !["jpg", "pdf", "pptx"].includes(state.type) && check(t("transparent"), state.transparent, v => { state.transparent = v }),
                 state.type === "pptx" && check(t("pptxText"), state.editableText, v => { state.editableText = v }),
                 state.type === "pptx" && h("p", { class: "hint" }, t("pptxNote")),
-                h("button", { class: "main wide", type: "button", style: "margin-top:12px", onclick: download }, svg("download"), t("download")),
+                h("button", { class: "main wide", type: "button", disabled: downloading, style: "margin-top:12px", onclick: download }, svg("download"), t("download")),
                 h("button", { class: "plain wide", type: "button", style: "margin-top:8px", onclick: copyImage }, svg("clipboard"), t("copyImage"))].filter(Boolean) as HTMLElement[])
         }
         draw()
@@ -713,9 +718,12 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         return encode(el, type, type === "image/png" ? undefined : state.quality / 100)
     }
 
-    async function pdfOf(pages: State[], title: string, still: () => void): Promise<Blob> {
+    async function pdfOf(pages: State[], title: string, still: () => void, onPage?: (n: number, total: number) => Promise<void>): Promise<Blob> {
         const pdfPages: PDFPage[] = []
-        for (const i of pages) {
+        for (let idx = 0; idx < pages.length; idx++) {
+            const i = pages[idx]
+            still()
+            await onPage?.(idx + 1, pages.length)
             still()
             const p = i.page
             const longest = Math.max(p.width, p.height, 1)
@@ -731,35 +739,92 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         return makePDF(pdfPages, title)
     }
 
-    async function pptxOf(pages: State[], title: string, editableText: boolean, still: () => void): Promise<Blob> {
+    async function pptxOf(pages: State[], title: string, editableText: boolean, still: () => void, onPage?: (n: number, total: number) => Promise<void>): Promise<Blob> {
         const slides = [], first = pages[0].page
-        for (const i of pages) { slides.push(fitSlide(await editor.pageToSlide(i, editableText), i.page, first)); still() }
-        return makePPTX(slides, first.width, first.height, title)
+        for (let idx = 0; idx < pages.length; idx++) {
+            still()
+            await onPage?.(idx + 1, pages.length)
+            still()
+            slides.push(fitSlide(await editor.pageToSlide(pages[idx], editableText), pages[idx].page, first))
+            still()
+        }
+        return makePPTX(slides, first.width, first.height, title, language() === "tr" ? "tr-TR" : "en-US")
+    }
+
+    class Cancelled extends Error {}
+    let progressMsg: HTMLSpanElement | null = null
+    function showProgress(text: string | null, onCancel?: () => void) {
+        const box = $("progress")!
+        if (!text) {
+            box.hidden = true
+            box.replaceChildren()
+            progressMsg = null
+            return
+        }
+        if (!box.hidden && progressMsg) {
+            progressMsg.textContent = text
+            return
+        }
+        progressMsg = h("span", { class: "msg" }, text)
+        box.replaceChildren(
+            h("span", { class: "spinner" }),
+            progressMsg,
+            ...(onCancel ? [h("button", { class: "cancel", type: "button", onclick: onCancel }, t("cancel"))] : [])
+        )
+        box.hidden = false
     }
 
     let downloading = false
+    let lastCapped: [string, string] | null = null
     async function download() {
         if (downloading) return
         downloading = true
+        lastCapped = null
+        if (live.download) live.download.disabled = true
         const { type } = state
         ;(editor.active as IText | undefined)?.isEditing && (editor.active as IText).exitEditing()
         if (editor.timer) editor.commit()
         const scope = whichPages()
         if (tools.crop) tools.cancelCrop()
         const all = editor.allPages(), indices = scope === "all" ? all : [all[editor.pageIndex]], here = generation
+        let cancelled = false
         // Its photos may be gone once another design is open: better no file than one with holes.
-        const still = () => { if (here !== generation) throw new Error("design changed") }
+        const still = () => { if (cancelled || here !== generation) throw new Cancelled() }
         const base = fileName(), title = editor.title || t("untitled")
+        const multi = indices.length > 1
+        const tick = () => new Promise<void>(r => setTimeout(r, 0))
+        const onCancel = multi ? () => { cancelled = true; showProgress(null) } : undefined
+        const step = async (n: number, total: number) => {
+            still()
+            showProgress(total > 1 ? t("preparingPage", String(n), String(total)) : t("preparingNow"), onCancel)
+            await tick()
+            still()
+        }
         closePopup()
-        const slow = setTimeout(() => toast(t("preparing")), 300)
+        showProgress(multi ? t("preparingPage", "1", String(indices.length)) : t("preparingNow"), onCancel)
         try {
-            if (type === "pdf") return await saveBlob(await pdfOf(indices, title, still), base + ".pdf")
-            if (type === "pptx") return await saveBlob(await pptxOf(indices, title, state.editableText, still), base + ".pptx")
+            await tick()
+            still()
+            if (type === "pdf") {
+                const blob = await pdfOf(indices, title, still, step)
+                still()
+                return await saveBlob(blob, base + ".pdf")
+            }
+            if (type === "pptx") {
+                const blob = await pptxOf(indices, title, state.editableText, still, step)
+                still()
+                return await saveBlob(blob, base + ".pptx")
+            }
             if (type === "svg") {
-                if (indices.length === 1) return await saveBlob(new Blob([await editor.pageToSVG(indices[0], state.transparent)], { type: "image/svg+xml" }), base + ".svg")
+                if (indices.length === 1) {
+                    const svgText = await editor.pageToSVG(indices[0], state.transparent)
+                    still()
+                    return await saveBlob(new Blob([svgText], { type: "image/svg+xml" }), base + ".svg")
+                }
                 const enc = new TextEncoder()
                 const files: { name: string; data: Uint8Array }[] = []
                 for (let n = 0; n < indices.length; n++) {
+                    await step(n + 1, indices.length)
                     files.push({ name: `${base} ${n + 1}.svg`, data: enc.encode(await editor.pageToSVG(indices[n], state.transparent)) })
                     still()
                 }
@@ -768,23 +833,28 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
             const mime = type === "jpg" ? "image/jpeg" : "image/" + type
             if (indices.length === 1) {
                 const blob = await pictureOf(indices[0], mime, state.scale, state.transparent && type !== "jpg")
-                clearTimeout(slow)
+                still()
                 // A browser that cannot write WebP silently returns PNG.
                 return await saveBlob(blob, `${base}.${type === "webp" && blob.type === "image/png" ? "png" : type}`)
             }
             const files: { name: string; data: Uint8Array }[] = []
             for (let n = 0; n < indices.length; n++) {
+                await step(n + 1, indices.length)
                 const blob = await pictureOf(indices[n], mime, state.scale, state.transparent && type !== "jpg")
                 still()
                 const ext = type === "webp" && blob.type === "image/png" ? "png" : type
                 files.push({ name: `${base} ${n + 1}.${ext}`, data: new Uint8Array(await blob.arrayBuffer()) })
             }
             await saveBlob(makeZip(files), base + ".zip")
-        } catch {
-            toast(t("exportFailed"))
+        } catch (error) {
+            if (!(error instanceof Cancelled)) toast(t("exportFailed"))
         } finally {
-            clearTimeout(slow)
+            showProgress(null)
             downloading = false
+            if (live.download) live.download.disabled = false
+            const capped = lastCapped as [string, string] | null // set by an event meanwhile
+            if (capped && !cancelled && here === generation) toast(t("exportCapped", ...capped))
+            lastCapped = null
         }
     }
 
@@ -793,11 +863,13 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         if (tools.crop) tools.cancelCrop()
         try {
             const native = (window as NativeWindow).webkit?.messageHandlers?.copy
-            const blob = picture("image/png", 1, state.transparent)
+            const blob = picture("image/png", state.scale, state.transparent)
             if (native) {
                 const data = await dataURL(await blob)
                 native.postMessage(data.slice(data.indexOf(",") + 1))
             } else await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })])
+            lastCopy = null
+            copyToken = null
             toast(t("copied"))
         } catch {
             toast(t("copyFailed"))
@@ -813,7 +885,63 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         }
     }
 
+    // The layers of a Photoshop file as photos and texts on a page of the same size
+    async function readPSD(file: File): Promise<{ project: Project; notes: string[] }> {
+        const psd = readPSDFile(await file.arrayBuffer()), assets: Record<string, string> = {}, objects: ObjectData[] = [], strange = new Set<string>()
+        const families = [...ownFontNames(), ...FONTS.map(f => f[0]), ...availableSystemFonts()]
+        for (const l of psd.layers) {
+            const middle = new Point(l.left + l.canvas.width / 2, l.top + l.canvas.height / 2)
+            let o: FabricObject
+            if (l.text) {
+                const x = l.text, family = matchFont(x.font, families) ?? "Inter"
+                if (x.font && !matchFont(x.font, families)) strange.add(x.font)
+                await fontReady(family)
+                const made = editor.text(x.content, {
+                    fontFamily: family, fontSize: x.size, fill: x.fill, textAlign: x.align, width: 20000, fontWeight: x.bold ? "bold" : "normal", fontStyle: x.italic ? "italic" : "normal",
+                    underline: x.underline, linethrough: x.strike, charSpacing: x.spacing, ...(x.line ? { lineHeight: x.line / 1.13 } : {})
+                })
+                // As wide as its longest line: the line breaks of the file stay
+                let longest = 0
+                for (let n = 0; n < made._textLines.length; n++) longest = Math.max(longest, made.getLineWidth(n))
+                made.set({ width: x.box?.width ?? Math.ceil(longest) + 2 })
+                made.initDimensions()
+                if (Math.abs(x.angle) > .05) made.rotate(x.angle)
+                if (x.box) made.setPositionByOrigin(new Point(x.box.x, x.box.y), "left", "top")
+                else made.setPositionByOrigin(middle, "center", "center")
+                o = made
+            } else {
+                const src = l.canvas.toDataURL("image/png"), photo = await editor.image(src, { name: l.name || t("image"), left: l.left, top: l.top })
+                assets[photo.assetId!] = src
+                o = photo
+            }
+            o.set({ opacity: l.opacity, visible: !l.hidden, globalCompositeOperation: l.blend })
+            if (l.name) o.name = l.name
+            objects.push(editor.pack(o))
+        }
+        const notes: string[] = []
+        if (psd.lost.length) notes.push(t("psdLost", String(psd.lost.length)))
+        if (strange.size) notes.push(t("psdFonts", [...strange].slice(0, 4).join(", ")))
+        const page = { width: psd.width, height: psd.height, background: null, grid: false } as State["page"]
+        return { project: { app: "tasarim-atolyesi", format: 1, title: file.name.replace(/\.psd$/i, ""), page, objects, assets }, notes }
+    }
+
+    async function openPSD(file: File) {
+        const turn = ++generation
+        showProgress(t("psdOpening"))
+        await new Promise(r => setTimeout(r, 30))
+        try {
+            const { project, notes } = await readPSD(file)
+            if (turn !== generation) return
+            await openData(project)
+            if (notes.length) toast(notes.join(" "))
+        } catch (error) {
+            console.warn(error)
+            if (turn === generation) toast(t("psdFailed"))
+        } finally { showProgress(null) }
+    }
+
     async function openProject(file: File) {
+        if (isPSD(file.name)) return openPSD(file)
         try {
             const turn = ++generation, text = await file.text()
             if (turn === generation) await openData(await readProject(text))
@@ -947,6 +1075,8 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         saving = setTimeout(() => {
             // Not in the middle of a movement
             if ((editor.canvas as CanvasWithTransform)._currentTransform) return saveSoon()
+            // With many large photos writing takes longer than a pause between two changes
+            if (writing) return saveSoon()
             keepDesign().catch(() => { if (!live.warned) { live.warned = true; toast(t("storageFailed")) }; retry() })
         }, 800)
     }
@@ -955,6 +1085,8 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
     const retry = () => setTimeout(() => { if (unsaved && !saving) saveSoon() }, 20000)
 
     // Reads the page at once, so it may change right after this call. An empty page is not worth a place in the list.
+    let writing = 0
+    let first: { page: State; picture: string } | null = null // the small picture of page 1 while another page is open
     async function keepDesign() {
         clearTimeout(saving!)
         saving = null
@@ -975,12 +1107,15 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         const fonts = Object.keys(exportOwnFonts(editor.fontFamilies()))
         const keptTitle = editor.title ?? ""
         const baseCard = { id, ...(fonts.length ? { fonts } : {}), title: editor.title || words || "", width, height, time: Date.now(), pages: pageCount }
+        const firstPage = editor.pages[0]
         const cardOrPromise: Card | Promise<Card> = editor.pageIndex === 0
             ? { ...baseCard, picture: editor.render({ scale: thumbScale }).toDataURL("image/webp", .85) }
-            : editor.renderPage(0, { scale: thumbScale }).then(el => ({ ...baseCard, picture: el.toDataURL("image/webp", .85) }))
+            : first && first.page === editor.pages[0] ? { ...baseCard, picture: first.picture }
+            : editor.renderPage(0, { scale: thumbScale }).then(el => { const picture = el.toDataURL("image/webp", .85); first = { page: firstPage, picture }; return { ...baseCard, picture } })
         unsaved = false
         const step = editor.history[editor.cursor]
-        try { await saveDesign(cardOrPromise, project) } catch (error) { unsaved = true; throw error }
+        writing++
+        try { await saveDesign(cardOrPromise, project) } catch (error) { unsaved = true; throw error } finally { writing-- }
         // What is on the disk needs no second writing
         if (!unsaved && id === designId) { untouched = step; untouchedTitle = keptTitle }
         const card = await cardOrPromise
@@ -1150,7 +1285,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
                         onclick: () => { if (!state.drawShapes) return addShape(id); o.shape = id; tools.use("shape"); drawPanel() }
                     }, drawing)
                 })),
-                check(t("drawShapes"), state.drawShapes, v => { state.drawShapes = v; tools.use(v ? "shape" : "select"); drawPanel() }),
+                check(t("drawShapes"), state.drawShapes, v => { state.drawShapes = v; tools.keepShape = v; tools.use(v ? "shape" : "select"); drawPanel() }),
                 h("button", { class: "plain wide", type: "button", onclick: () => { tools.use("polygon"); toast(t("polygonHint")) } }, svg("pentagon"), t("customShape")),
                 h("div", { class: "row", style: "justify-content:flex-start;gap:18px" },
                     check(t("fillShape"), o.fill, v => { o.fill = v; if (!v) o.outline = true; drawPanel() }), check(t("outline"), o.outline || !o.fill, v => { o.outline = v; if (!v) o.fill = true; drawPanel() })),
@@ -1593,7 +1728,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
                 input.select()
             } }, nameOf(o))
             const row: HTMLDivElement = h("div", {
-                class: `layer${chosen.has(o.uid) ? " chosen" : ""}${hidden ? " off" : ""}`, draggable: "true",
+                class: `layer${chosen.has(o.uid) ? " chosen" : ""}${hidden ? " off" : ""}`, "data-uid": o.uid, draggable: "true",
                 ondragstart: e => { e.dataTransfer!.setData("text/x-layer", o.uid!) },
                 ondragover: e => { if (e.dataTransfer!.types.includes("text/x-layer")) { e.preventDefault(); row.classList.add("over") } },
                 ondragleave: () => row.classList.remove("over"),
@@ -1626,6 +1761,16 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         }, 60)
     }
 
+    function highlightLayers() {
+        if (state.panel !== "layers") return
+        const list = $("list")
+        if (!list) return
+        const chosen = new Set(editor.layerMode ? [editor.layerId] : editor.selected.map(o => o.uid))
+        for (const row of list.querySelectorAll<HTMLElement>(".layer")) {
+            row.classList.toggle("chosen", chosen.has(row.dataset.uid))
+        }
+    }
+
     // ---- bar of the selected object ----
     function barSlider(label: string, value: number, min: number, max: number, step: number, oninput: (v: number) => void, show: (v: number) => string | number = v => v) {
         const out = h("output", {}, String(show(value)))
@@ -1648,7 +1793,14 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
                 ...([[t("square"), 1], ["4:5", 4 / 5], ["9:16", 9 / 16], ["16:9", 16 / 9], ["3:2", 3 / 2]] as [string, number][]).map(([label, ratio]) => h("button", { class: "icon", type: "button", onclick: () => tools.cropRatio(ratio) }, label)))
             return
         }
-        const pop = (key: string, name: string, label: string, content: () => Child) => { const b: HTMLButtonElement = button(name, label, () => openPopup(b, key, ...[content()].flat()), { text: true, "aria-expanded": "false" }); return b }
+        const pop = (key: string, name: string, label: string, content: () => Child) => {
+            const b: HTMLButtonElement = button(name, label, () => {
+                if (popup?.key === key) return closePopup()
+                closePopup()
+                openPopup(b, key, ...[content()].flat())
+            }, { text: true, "aria-expanded": "false" })
+            return b
+        }
         if (retouching && tools.retouchTarget) {
             const target = tools.retouchTarget
             const items: Child[] = [h("button", { class: "main", type: "button", onclick: () => tools.finishRetouch() }, svg("check"), t("done")), gap()]
@@ -1700,13 +1852,13 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         })
         if (o instanceof IText) {
             const own = ownFontNames()
-            const builtin = [...FONTS.map(f => f[0]), ...SYSTEM_FONTS]
+            const builtin = [...FONTS.map(f => f[0]), ...availableSystemFonts()]
             const now = primaryFont(o.fontFamily)
             const unknown = !own.includes(now) && !builtin.includes(now)
             const toggle = (name: string, label: string, prop: "fontWeight" | "fontStyle" | "underline" | "linethrough", on: string | number | boolean, off: string | number | boolean) => {
                 // While some letters are marked, the button is about those letters.
                 const isOn = () => o.isEditing && o.selectionStart !== o.selectionEnd ? o.getSelectionStyles(o.selectionStart, o.selectionEnd, true).every(s => (s[prop] ?? o[prop]) === on) : o[prop] === on
-                return button(name, label, () => { editor.update({ [prop]: isOn() ? off : on }); drawBar() }, { "aria-pressed": String(isOn()) })
+                return button(name, label, () => { editor.update({ [prop]: isOn() ? off : on }); drawBar() }, { "aria-pressed": String(isOn()), onmousedown: (e: MouseEvent) => e.preventDefault() })
             }
             const lines = o.text.split("\n").filter(l => l.trim().length > 0)
             const isList = lines.length > 0 && lines.every(l => l.startsWith("• "))
@@ -1788,7 +1940,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         ]
     }
 
-    function curvePart(initial: Curve) {
+    function curvePart(initial: Curve, onchange: (curve: Curve) => void) {
         let curve = safeCurve(initial)
         const ns = "http://www.w3.org/2000/svg"
         const board = document.createElementNS(ns, "svg")
@@ -1827,7 +1979,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
             const btn = handles[i]
             btn.style.top = ((1 - clamped) * 100) + "%"
             btn.setAttribute("aria-valuenow", String(Math.round(clamped * 100)))
-            editor.adjust({ curve: [...curve] as Curve })
+            onchange([...curve] as Curve)
         }
         for (let i = 0; i < 3; i++) {
             let dragging = false
@@ -1891,7 +2043,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
                 slider(t("whites"), Math.round(a.whites * 100), -100, 100, 1, v => set({ whites: v / 100 })),
                 slider(t("midtones"), Math.round(a.midtones * 100), -100, 100, 1, v => set({ midtones: v / 100 })),
                 slider(t("sharpness"), Math.round(a.sharpness * 100), 0, 100, 1, v => set({ sharpness: v / 100 })),
-                curvePart(a.curve),
+                curvePart(a.curve, curve => set({ curve })),
             )
             wrap.replaceChildren(
                 looksPart(o, get().look, set),
@@ -1977,7 +2129,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
 
     function outlinePart(o: FabricObject) {
         return [h("div", { class: "row" }, t("outlineColor"), colorInput(t("outlineColor"), o.stroke, c => editor.update({ stroke: c, strokeWidth: o.strokeWidth || Math.max(2, Math.round(editor.page.width * .004)) }), true)),
-            slider(t("outlineSize"), o.stroke ? o.strokeWidth : 0, 0, 80, 1, v => editor.update(o.fill === null && !v ? { strokeWidth: 1 } : { strokeWidth: v, stroke: v ? o.stroke || "#16211d" : o.stroke, paintFirst: o instanceof IText ? "stroke" : "fill" }))]
+            slider(t("outlineSize"), o.stroke ? o.strokeWidth : 0, 0, 80, 1, v => editor.update((!o.fill || o.fill === "transparent") && !v ? { strokeWidth: 1 } : { strokeWidth: v, stroke: v ? o.stroke || "#16211d" : o.stroke, paintFirst: o instanceof IText ? "stroke" : "fill" }))]
     }
 
     function shadowPart(o: FabricObject) {
@@ -1996,7 +2148,91 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         const place = () => { input.max = String(editor.objects.length); input.value = String(editor.objects.indexOf(editor.active!) + 1); total.textContent = "/ " + editor.objects.length }
         const level = !many && editor.objects.length > 1 && h("div", { class: "row" }, t("level"), h("span", { class: "pair" }, input, total))
         place()
+
+        type BoxKey = "x" | "y" | "w" | "h" | "angle"
+        const fields: Partial<Record<BoxKey, HTMLInputElement>> = {}
+        let base: { target: FabricObject; left: number; top: number; scaleX: number; scaleY: number; width: number; fontSize?: number; boxWidth?: number } | null = null
+        const snapBase = (o: FabricObject) => ({
+            target: o, left: o.left, top: o.top, scaleX: o.scaleX, scaleY: o.scaleY, width: o.width,
+            fontSize: o instanceof IText ? o.fontSize : undefined, boxWidth: o.boxWidth
+        })
+        const restoreBase = (o: FabricObject) => {
+            if (!base || base.target !== o) return
+            o.set({ left: base.left, top: base.top, scaleX: base.scaleX, scaleY: base.scaleY })
+            if (o instanceof IText && base.fontSize !== undefined) {
+                o.set({ fontSize: base.fontSize, width: base.width, boxWidth: base.boxWidth })
+                o.initDimensions()
+            }
+            o.setCoords()
+        }
+        const isLocked = (o: FabricObject) => Boolean(o.userLocked || (o.lockMovementX && o.lockMovementY) || editor.selected.some(s => s.userLocked))
+        const fill = (force = false) => {
+            const o = editor.active
+            if (!o) return
+            const b = editor.readBox(o)
+            const locked = isLocked(o)
+            const vals: Record<BoxKey, string> = {
+                x: String(Math.round(b.x)), y: String(Math.round(b.y)),
+                w: String(Math.round(b.w)), h: String(Math.round(b.h)),
+                angle: String(((Math.round(b.angle) % 360) + 360) % 360)
+            }
+            for (const k of ["x", "y", "w", "h", "angle"] as const) {
+                const el = fields[k]!
+                el.disabled = locked
+                if (force || document.activeElement !== el) el.value = vals[k]
+            }
+            if (!many && editor.objects.length > 1) place()
+        }
+        const field = (key: BoxKey, label: string) => {
+            const el: HTMLInputElement = h("input", {
+                type: "number",
+                step: "1",
+                "aria-label": label,
+                onfocus: () => {
+                    const o = editor.active
+                    if (o && !isLocked(o)) base = snapBase(o)
+                },
+                oninput: () => {
+                    const o = editor.active
+                    if (!o || isLocked(o)) return
+                    const raw = el.value.trim()
+                    if (!raw) return
+                    const v = Number(raw)
+                    if (!Number.isFinite(v) || Math.abs(v) > 50000) return
+                    if ((key === "w" || key === "h") && v < 1) return
+                    if (!base || base.target !== o) base = snapBase(o)
+                    if (key === "w" || key === "h") restoreBase(o)
+                    if (editor.setBox(o, key, v, false)) fill(false)
+                },
+                onkeydown: (e: KeyboardEvent) => {
+                    if (e.key !== "Enter") return
+                    e.preventDefault()
+                    const o = editor.active
+                    if (editor.timer) editor.commit()
+                    if (o && !isLocked(o)) base = snapBase(o)
+                    fill(true)
+                },
+                onblur: () => {
+                    base = null
+                    if (editor.timer) editor.commit()
+                    fill(true)
+                }
+            })
+            fields[key] = el
+            return h("label", {}, label, el)
+        }
+        const boxWrap = h("div", { class: "box-fields" },
+            field("x", t("posX")), field("y", t("posY")),
+            field("w", t("width")), field("h", t("height")),
+            field("angle", t("angle")))
+        fill(true)
+        live.syncPos = (force = true) => {
+            if (!boxWrap.isConnected) { live.syncPos = undefined; return }
+            fill(force)
+        }
+
         return [
+            h("h2", {}, t("boxSize")), boxWrap,
             h("h2", {}, t("arrange")), h("div", { class: "row" }, [["bring-to-front", "forward", "front"], ["chevron-up", "up", "up"], ["chevron-down", "down", "down"], ["send-to-back", "backward", "back"]].map(([n, l, w]) => act(n, t(l), () => { editor.order(w); place() }))), level,
             h("h2", {}, t("alignTo")), h("div", { class: "row tight" }, [["align-start-vertical", "left"], ["align-center-vertical", "center"], ["align-end-vertical", "right"], ["align-start-horizontal", "top"], ["align-center-horizontal", "middle"], ["align-end-horizontal", "bottom"]].map(([n, m]) => act(n, t(m), () => editor.align(m)))),
             editor.selected.length > 2 && h("div", { class: "row", style: "justify-content:flex-start" }, act("align-horizontal-distribute-center", t("spaceX"), () => editor.distribute("x")), act("align-vertical-distribute-center", t("spaceY"), () => editor.distribute("y"))),
@@ -2124,7 +2360,10 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
             tools.panning = true
             return
         }
-        if (typing(e)) return
+        if (typing(e)) {
+            if (mod && (key === "c" || key === "x")) { lastCopy = "text"; copyToken = null }
+            return
+        }
         // An open menu has the keyboard: Delete must not hit the item behind it. Undo still works, to try things out in the menu.
         if ((popup || picker) && !(mod && (key === "z" || key === "y"))) return
         if (mod && key === "z" && tools.crop) { e.preventDefault(); return tools.cancelCrop() }
@@ -2134,9 +2373,20 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
             return editor.active && !tools.crop ? editor.order(e.shiftKey ? up ? "front" : "back" : up ? "up" : "down") : undefined
         }
         if (mod) {
-            const run: (() => unknown) | undefined = ({ z: () => editor.step(e.shiftKey ? 1 : -1), y: () => editor.step(1), c: () => editor.copy(), x: async () => { await editor.copy(); editor.remove() }, d: () => editor.duplicate(),
+            if (key === "c" || key === "x") {
+                if (!editor.selected.length) return
+                if (tools.crop && key === "x") tools.cancelCrop()
+                lastCopy = "object"
+                copyToken = newId()
+                away = false
+                lastObjectCopyAt = performance.now()
+                if (key === "c") editor.copy()
+                else editor.copy().then(() => editor.remove())
+                return
+            }
+            const run: (() => unknown) | undefined = ({ z: () => editor.step(e.shiftKey ? 1 : -1), y: () => editor.step(1), d: () => editor.duplicate(),
                 a: () => editor.select(editor.objects.filter(o => o.selectable)), g: () => e.shiftKey ? editor.ungroup() : editor.group(), 0: () => editor.fit(), "+": () => editor.zoomTo(editor.zoom * 1.25), "=": () => editor.zoomTo(editor.zoom * 1.25), "-": () => editor.zoomTo(editor.zoom / 1.25) } as Record<string, () => unknown>)[key]
-            if (run) { e.preventDefault(); if (tools.crop && "axydg".includes(key)) tools.cancelCrop(); if (key === "c" || key === "x") lastCopy = "object"; run() }
+            if (run) { e.preventDefault(); if (tools.crop && "aydg".includes(key)) tools.cancelCrop(); run() }
             return
         }
         if (key === "s" && !e.altKey) return showPanel(state.panel === "shapes" ? null : "shapes")
@@ -2154,9 +2404,32 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         if (tool && !e.altKey) { tools.use(tool); if (["draw", "erase", "fill", "gradient", "pick"].includes(tool) && state.panel !== "draw") { state.panel = "draw"; drawRail(); drawPanel() } }
     })
     addEventListener("keyup", e => { if (e.key === " ") tools.panning = false })
-    addEventListener("blur", () => { tools.panning = false })
+    addEventListener("blur", () => { tools.panning = false; away = true })
 
-    let lastCopy: string | null = null
+    let lastCopy: "object" | "text" | null = null
+    let copyToken: string | null = null
+    let away = false // the window was left since the last copy: only then can something newer be in the clipboard
+    let lastObjectCopyAt = 0
+    for (const kind of ["copy", "cut"] as const) {
+        addEventListener(kind, e => {
+            const activeInput = document.activeElement?.matches?.("input:not([type=range]):not([type=checkbox]):not([type=color]), textarea")
+            if (typing(e) || activeInput) { lastCopy = "text"; copyToken = null; return }
+            if (popup || picker) return
+            if (performance.now() - lastObjectCopyAt > 50) {
+                if (!editor.selected.length) return
+                if (kind === "cut" && tools.crop) tools.cancelCrop()
+                lastCopy = "object"
+                copyToken = newId()
+                away = false
+                editor.copy().then(() => { if (kind === "cut") editor.remove() })
+            }
+            if (lastCopy === "object" && copyToken) {
+                e.preventDefault()
+                e.clipboardData?.setData("application/x-incursion-object", copyToken)
+                e.clipboardData?.setData("text/plain", "")
+            }
+        })
+    }
     addEventListener("paste", async e => {
         // Linux pastes with the middle button too. On the page that button moves the view.
         if (performance.now() - (tools.middleAt ?? -1000) < 400) return e.preventDefault()
@@ -2164,12 +2437,13 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         if (tools.crop) tools.cancelCrop()
         const files = [...e.clipboardData!.files].filter(f => f.type.startsWith("image/"))
         const words = e.clipboardData!.getData("text/plain")
-        if (lastCopy === "object" && editor.clipboard) { e.preventDefault(); return editor.paste() }
+        const marker = e.clipboardData!.getData("application/x-incursion-object")
+        const hasExternal = (away || lastCopy !== "object") && (!copyToken || marker !== copyToken) && (files.length > 0 || Boolean(words.trim()))
+        if (lastCopy === "object" && editor.clipboard && !hasExternal) { e.preventDefault(); return editor.paste() }
+        if (hasExternal) { lastCopy = null; copyToken = null }
         if (files.length) { e.preventDefault(); return addPhotos(files) }
         if (words.trim()) { e.preventDefault(); await fontReady("Inter"); editor.add(editor.centre(editor.text(words.slice(0, 5000), { fontFamily: "Inter" }))) }
     })
-    // Something copied in another app wins over an older copy made here.
-    addEventListener("blur", () => { lastCopy = null })
 
     let depth = 0
     const hasFiles = (e: DragEvent) => e.dataTransfer?.types.includes("Files")
@@ -2186,7 +2460,7 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         const at = $("holder")!.contains(e.target as Node) ? editor.canvas.getScenePoint(e) : null
         if (id) return at && addShape(id, at)
         if (made) return at && placeMade(made, at)
-        const project = files.find(f => f.name.endsWith(".json"))
+        const project = files.find(f => f.name.endsWith(".json") || isPSD(f.name))
         if (project) openProject(project)
         else {
             const hit = at && files.length === 1 ? editor.objectAt(at) : undefined
@@ -2432,16 +2706,25 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         const on = e.target as Node
         if (picker?.box.contains(on) || pipette?.sheet.contains(on)) return
         if (picker && !picker.anchor.contains(on)) closePicker()
-        if (popup && !popup.box.contains(e.target as Node) && !popup.anchor.contains(e.target as Node)) closePopup()
+        if (popup && !popup.box.contains(on) && !popup.anchor.contains(on)) {
+            if (!(popup.key === "position" && $("holder")!.contains(on))) closePopup()
+        }
     }, true)
     $("holder")!.addEventListener("contextmenu", e => e.preventDefault())
     new ResizeObserver(() => { editor.resize(); drawRulers() }).observe($("holder")!)
 
     // ---- reacting to the editor ----
-    editor.addEventListener("selection", () => { drawBar(); refreshLayers() })
+    editor.addEventListener("selection", () => {
+        if (popup?.key === "position" && !editor.active) closePopup()
+        drawBar()
+        highlightLayers()
+        live.syncPos?.(true)
+    })
+    editor.addEventListener("transform", e => live.syncPos?.(!(e as CustomEvent<{ fromInput?: boolean }>).detail?.fromInput))
     editor.addEventListener("layers", refreshLayers)
     editor.addEventListener("change", e => {
         history()
+        live.syncPos?.(false)
         if (editor.history[editor.cursor] !== untouched) untouched = null
         if (replaced) {
             const first = editor.history.indexOf(replaced.first), side = first > editor.cursor ? replaced.old : replaced.now
@@ -2455,6 +2738,11 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         saveSoon()
         if ((e as CustomEvent<{ restored?: boolean }>).detail?.restored) {
             if (["clone", "heal", "mask", "area"].includes(tools.name) && !tools.retouchTarget) tools.use("select")
+            else if (tools.name === "area" && tools.retouchTarget && !tools.retouchTarget.areas?.some(a => a.id === tools.areaId)) {
+                const next = tools.retouchTarget.areas?.at(-1)
+                if (next) tools.startArea(tools.retouchTarget, next.id)
+                else tools.finishRetouch()
+            }
             closePopup(); drawBar(); drawRulers(); if (state.panel === "page") drawPanel()
         }
         else refreshPageThumbs()
@@ -2468,7 +2756,11 @@ export function startUI(editor: Editor, tools: Tools): Pick<Studio, "back" | "cl
         if (["clone", "heal", "mask", "area"].includes(tools.name)) drawBar()
     })
     editor.addEventListener("crop", () => { closePopup(); drawBar() })
-    editor.addEventListener("hint", e => toast(t((e as CustomEvent<{ key: string }>).detail.key)))
+    editor.addEventListener("hint", e => {
+        const { key, values = [] } = (e as CustomEvent<{ key: string; values?: string[] }>).detail
+        if (key === "exportCapped" && values.length >= 2) lastCapped = [values[0], values[1]]
+        toast(t(key, ...values))
+    })
 
     // ---- start ----
     // After a crash the Linux window opens the page again: #recovered brings the last design back,

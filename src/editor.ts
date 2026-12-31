@@ -426,6 +426,8 @@ const MAX_HISTORY = 80
 const MAX_PAGES = 100
 const MAX_SIDE = 20000 // pixels; a file that asks for more would only crash the app
 const MAX_CANVAS_PIXELS = 40_000_000
+const MAX_RENDER_PIXELS = 100_000_000
+const MAX_RENDER_SIDE = 16_000
 const clampZoom = (zoom: number): number => Math.min(16, Math.max(.03, zoom))
 const copyPage = (page: Page): Page => ({
     ...page,
@@ -437,6 +439,27 @@ const validPage = (state: State | undefined): state is State =>
     && [state!.page?.width, state!.page?.height].every(v => Number.isFinite(v) && v >= 1 && v <= MAX_SIDE)
 // A very flat page made small must keep at least one pixel, or there is no picture at all.
 const pictureScale = (scale: number, { width, height }: Page): number => Math.max(scale, 1 / Math.min(width, height))
+function safePictureScale(scale: number, page: Page): { scale: number; capped: boolean } {
+    const wanted = pictureScale(scale, page)
+    const w = Math.max(1, page.width), h = Math.max(1, page.height)
+    const bySide = MAX_RENDER_SIDE / Math.max(w, h)
+    const byArea = Math.sqrt(MAX_RENDER_PIXELS / (w * h))
+    let limit = Math.min(bySide, byArea)
+    if (wanted <= limit && Math.round(w * wanted) <= MAX_RENDER_SIDE && Math.round(h * wanted) <= MAX_RENDER_SIDE && Math.round(w * wanted) * Math.round(h * wanted) <= MAX_RENDER_PIXELS) {
+        return { scale: wanted, capped: false }
+    }
+    while (Math.ceil(w * limit) > MAX_RENDER_SIDE || Math.ceil(h * limit) > MAX_RENDER_SIDE || Math.ceil(w * limit) * Math.ceil(h * limit) > MAX_RENDER_PIXELS) {
+        const next = Math.min(
+            (Math.max(1, Math.floor(w * limit)) - 1e-6) / w,
+            (Math.max(1, Math.floor(h * limit)) - 1e-6) / h,
+            limit * (1 - 1e-4)
+        )
+        if (next >= limit || next <= 0) break
+        limit = next
+    }
+    const finalScale = Math.max(pictureScale(0, page), Math.min(wanted, limit))
+    return { scale: finalScale, capped: finalScale < wanted - 1e-9 }
+}
 const known = (data: unknown): boolean => { try { return Boolean(classRegistry.getClass(String((data as ObjectData).type))) } catch { return false } }
 let counter = 0
 export const newId = (): string => Date.now().toString(36) + (counter++).toString(36)
@@ -675,6 +698,7 @@ export class Editor extends EventTarget {
             this.emit("transform", { target })
         })
         c.on("object:scaling", ({ target }) => this.emit("transform", { target }))
+        c.on("object:resizing", ({ target }) => this.emit("transform", { target }))
         // Alt + click reaches what lies behind something else.
         let before: FabricObject | undefined
         c.on("mouse:down:before", () => { before = this.active })
@@ -920,6 +944,91 @@ export class Editor extends EventTarget {
         this.emit("selection")
     }
 
+    async cutBackgroundById(uid: string, assetId: string | undefined, el: HTMLCanvasElement, wanted = (): boolean => true): Promise<boolean> {
+        const findLive = (list: FabricObject[]): { photo: Photo; groups: Group[] } | null => {
+            for (const o of list) {
+                if (o instanceof Photo && o.uid === uid && o.assetId === assetId) return { photo: o, groups: [] }
+                if (o instanceof Group) {
+                    const hit = findLive(o.getObjects())
+                    if (hit) return { photo: hit.photo, groups: [o, ...hit.groups] }
+                }
+            }
+            return null
+        }
+        const live = findLive(this.objects)
+        if (live) {
+            this.cutBackground(live.photo, el)
+            live.groups.forEach(g => { g.dirty = true })
+            if (live.groups.length) this.canvas.requestRenderAll()
+            return true
+        }
+        const findData = (list: ObjectData[]): ObjectData | undefined => {
+            for (const d of list) {
+                if (d.uid === uid && d.type === "Image" && d.assetId === assetId) return d
+                if (d.objects) {
+                    const hit = findData(d.objects)
+                    if (hit) return hit
+                }
+            }
+            return undefined
+        }
+        const locatePage = (): { index: number; data: ObjectData } | null => {
+            for (let i = 0; i < this.pages.length; i++) {
+                if (i === this.pageIndex) continue
+                const data = findData(this.pages[i].objects)
+                if (data) return { index: i, data }
+            }
+            return null
+        }
+        let found = locatePage()
+        if (!found) return false
+        const prevId = found.data.maskId
+        if (prevId) {
+            const prevUrl = this.assets.get(prevId)
+            const prevEl = this.canvases.get(prevId) ?? (prevUrl ? await loadImage(prevUrl).catch(() => undefined) : undefined)
+            if (!wanted()) return false
+            if (prevEl) {
+                const g = el.getContext("2d")!
+                g.globalCompositeOperation = "destination-in"
+                g.drawImage(prevEl, 0, 0, el.width, el.height)
+                g.globalCompositeOperation = "source-over"
+            }
+            const nowLive = findLive(this.objects)
+            if (nowLive) {
+                nowLive.photo.maskId = this.keepCanvas(el)
+                nowLive.photo.setMask(el)
+                nowLive.groups.forEach(g => { g.dirty = true })
+                this.canvas.requestRenderAll()
+                this.commit()
+                this.emit("selection")
+                return true
+            }
+            found = locatePage()
+            if (!found) return false
+        }
+        const maskId = this.keepCanvas(el)
+        const patch = (data: ObjectData): ObjectData => {
+            if (data.uid === uid && data.type === "Image" && data.assetId === assetId) return { ...data, maskId }
+            if (data.objects) {
+                let changed = false
+                const next = data.objects.map(child => {
+                    const out = patch(child)
+                    if (out !== child) changed = true
+                    return out
+                })
+                if (changed) return { ...data, objects: next }
+            }
+            return data
+        }
+        const nextPages = this.pages.slice()
+        const targetPage = nextPages[found.index]
+        nextPages[found.index] = { ...targetPage, objects: targetPage.objects.map(patch) }
+        this.pages = nextPages
+        this.commit()
+        this.emit("pages", { all: true })
+        return true
+    }
+
     removeMask(target: FabricObject | undefined = this.active): void {
         if (!(target instanceof Photo) || !target.maskId) return
         target.maskId = undefined
@@ -944,9 +1053,10 @@ export class Editor extends EventTarget {
                     if (area.maskId === id && o._areaMasks.get(area.id) === el) o.setAreaMask(area.id, image)
                 }
             }
-            if (o.assetId !== id || o.getElement() !== el && !o.filters?.length) return
+            if (o.assetId !== id || (o._originalElement !== el && o.getElement() !== el)) return
             if (o === this.adjustTarget) this.flushAdjust()
             o.setElement(image, { width: o.width, height: o.height })
+            if (o.filters?.length || o.areas?.length) o.applyFilters()
             o.dirty = true
         }
         this.objects.forEach(visit)
@@ -1194,8 +1304,13 @@ export class Editor extends EventTarget {
         if (!this.clipboard?.length) return
         this.pasteOffset += Math.round(this.page.width * .02)
         const fresh = await this.unpack(this.clipboard)
+        const reid = (o: FabricObject): void => {
+            o.uid = newId()
+            if (o instanceof Group) o.getObjects().forEach(reid)
+        }
         for (const o of fresh) {
-            o.set({ uid: newId(), left: o.left + this.pasteOffset, top: o.top + this.pasteOffset, userLocked: false })
+            reid(o)
+            o.set({ left: o.left + this.pasteOffset, top: o.top + this.pasteOffset, userLocked: false })
             if (this.layerMode) this.layerId = o.uid!
             this.canvas.add(o)
         }
@@ -1286,7 +1401,61 @@ export class Editor extends EventTarget {
         o.set({ left: o.left + dx, top: o.top + dy })
         o.setCoords()
         this.canvas.requestRenderAll()
+        this.emit("transform", { target: o })
         this.commitSoon()
+    }
+
+    readBox(o: FabricObject): { x: number; y: number; w: number; h: number; angle: number } {
+        o.setCoords()
+        const r = o.getBoundingRect()
+        const angle = ((o.angle % 360) + 360) % 360
+        return { x: r.left, y: r.top, w: r.width, h: r.height, angle }
+    }
+
+    setBox(o: FabricObject, prop: "x" | "y" | "w" | "h" | "angle", value: number, commit = false): boolean {
+        if (!Number.isFinite(value) || o.userLocked || (o.lockMovementX && o.lockMovementY)) return false
+        if (o instanceof IText && o.isEditing) o.exitEditing()
+        o.setCoords()
+        const r = o.getBoundingRect()
+        if (prop === "x") {
+            if (Math.abs(value) > 50000) return false
+            o.set({ left: o.left + (value - r.left) })
+        } else if (prop === "y") {
+            if (Math.abs(value) > 50000) return false
+            o.set({ top: o.top + (value - r.top) })
+        } else if (prop === "angle") {
+            o.rotate(((value % 360) + 360) % 360)
+        } else {
+            if (value < 1 || value > 50000) return false
+            const cur = prop === "w" ? r.width : r.height
+            if (!(cur > 0)) return false
+            const proportional = o instanceof FabricImage || o instanceof IText || o instanceof Group
+            const rad = (o.angle * Math.PI) / 180
+            const sin = Math.abs(Math.sin(rad)), cos = Math.abs(Math.cos(rad))
+            if (proportional || (sin >= 0.001 && cos >= 0.001)) {
+                const k = value / cur
+                o.set({ scaleX: o.scaleX * k, scaleY: o.scaleY * k })
+                if (o instanceof IText) this.#normalise(o)
+            } else {
+                const useX = (prop === "w") === (cos >= 0.001)
+                const base = useX ? o.width : o.height
+                const curScale = useX ? o.scaleX : o.scaleY
+                if (!(base > 0)) return false
+                const pad = Math.max(0, cur - base * Math.abs(curScale))
+                const nextScale = Math.max(1, value - pad) / base
+                o.set(useX ? { scaleX: nextScale } : { scaleY: nextScale })
+            }
+            o.setCoords()
+            const after = o.getBoundingRect()
+            o.set({ left: o.left + (r.left - after.left), top: o.top + (r.top - after.top) })
+        }
+        o.dirty = true
+        o.setCoords()
+        this.canvas.requestRenderAll()
+        this.emit("transform", { target: o, fromInput: true })
+        if (commit) this.commit()
+        else this.commitSoon()
+        return true
     }
 
     flip(axis: string): void {
@@ -1327,7 +1496,18 @@ export class Editor extends EventTarget {
         this.canvas.discardActiveObject()
         const items = group.removeAll()
         this.canvas.remove(group)
-        items.forEach((o, i) => { if (!o.uid) o.uid = newId(); this.canvas.insertAt(index + i, o); this.applyLock(o) })
+        const used = new Set<string>()
+        const collect = (o: FabricObject): void => {
+            if (o.uid) used.add(o.uid)
+            if (o instanceof Group) o.getObjects().forEach(collect)
+        }
+        this.objects.forEach(collect)
+        const ensureUnique = (o: FabricObject): void => {
+            if (!o.uid || used.has(o.uid)) o.uid = newId()
+            used.add(o.uid)
+            if (o instanceof Group) o.getObjects().forEach(ensureUnique)
+        }
+        items.forEach((o, i) => { ensureUnique(o); this.canvas.insertAt(index + i, o); this.applyLock(o) })
         this.select(items.filter(o => o.selectable))
         this.commit()
     }
@@ -2052,6 +2232,14 @@ export class Editor extends EventTarget {
         if (!dx && !dy) return
         this.canvas.discardActiveObject()
         for (const o of this.objects) { o.set({ left: o.left + dx, top: o.top + dy }); o.setCoords() }
+        if (this.page.guides) {
+            const shift = (list: number[], delta: number, max: number): number[] =>
+                list.map(v => Math.round(Math.max(0, Math.min(max, v + delta)) * 10) / 10)
+            this.page.guides = {
+                x: shift(this.page.guides.x, dx, width),
+                y: shift(this.page.guides.y, dy, height),
+            }
+        }
         Object.assign(this.page, { width, height })
         this.fit()
         this.commit()
@@ -2114,9 +2302,12 @@ export class Editor extends EventTarget {
         const c = this.canvas, view = c.viewportTransform, hidden: FabricObject[] = []
         if (only) for (const o of this.objects) if (!only.includes(o) && o.visible) { hidden.push(o); o.visible = false }
         c.exporting = { transparent }
+        const { scale: s, capped } = safePictureScale(scale, this.page)
         try {
             c.viewportTransform = [1, 0, 0, 1, 0, 0]
-            return c.toCanvasElement(pictureScale(scale, this.page), { left: 0, top: 0, width: this.page.width, height: this.page.height })
+            const el = c.toCanvasElement(s, { left: 0, top: 0, width: this.page.width, height: this.page.height })
+            if (capped) this.emit("hint", { key: "exportCapped", values: [String(el.width), String(el.height)] })
+            return el
         } finally {
             c.exporting = null
             hidden.forEach(o => { o.visible = true })
@@ -2158,10 +2349,13 @@ export class Editor extends EventTarget {
         const off = new OffscreenPage(canvasOf(width, height), { width, height, renderOnAddRemove: false, enableRetinaScaling: false })
         off.page = state.page
         off.transparent = transparent
+        const { scale: s, capped } = safePictureScale(scale, state.page)
         try {
             off.add(...objects)
             off.viewportTransform = [1, 0, 0, 1, 0, 0]
-            return off.toCanvasElement(pictureScale(scale, state.page), { left: 0, top: 0, width, height })
+            const el = off.toCanvasElement(s, { left: 0, top: 0, width, height })
+            if (capped) this.emit("hint", { key: "exportCapped", values: [String(el.width), String(el.height)] })
+            return el
         } finally {
             await off.dispose()
         }

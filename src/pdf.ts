@@ -3,14 +3,41 @@ import { SIZES } from "./templates.ts"
 
 export interface PDFPage { jpeg: Uint8Array; pixelWidth: number; pixelHeight: number; width: number; height: number }
 
-const PRINT = new Set<string>(
-    SIZES.filter(([name]) => name === "Poster (A4)" || name === "Business card")
-        .flatMap(([, w, h]) => [`${w}x${h}`, `${h}x${w}`])
-)
+const MM = 1 / 25.4
+const CARD_INCHES: [number, number][] = SIZES
+    .filter(([name]) => name === "Business card")
+    .map(([, w, h]) => [Math.min(w, h) / 300, Math.max(w, h) / 300])
+// Usual print paper sizes in inches (short side, long side): A3-A6, US Letter/Legal/Tabloid, and app business card sizes.
+const PAPERS: [number, number][] = [
+    [297 * MM, 420 * MM], // A3
+    [210 * MM, 297 * MM], // A4
+    [148 * MM, 210 * MM], // A5
+    [105 * MM, 148 * MM], // A6
+    [8.5, 11],            // US Letter
+    [8.5, 14],            // US Legal
+    [11, 17],             // Tabloid
+    ...CARD_INCHES
+]
+const PRINT_DPI = [300, 150] as const
 
-// Print sizes are 300 dpi (72 / 300 = 0.24 pt/px); everything else is 96 dpi (72 / 96 = 0.75 pt/px).
+// Print sizes matching a usual paper size at 300 or 150 dpi (within 1% in both directions) use that dpi;
+// everything else is 96 dpi (72 / 96 = 0.75 pt/px).
 export function pointsOf(width: number, height: number): [number, number] {
-    const factor = PRINT.has(`${width}x${height}`) ? 72 / 300 : 72 / 96
+    const short = Math.min(width, height), long = Math.max(width, height)
+    let bestDpi = 0, bestErr = 0.01
+    if (short > 0 && long > 0) {
+        for (const dpi of PRINT_DPI) {
+            for (const [ps, pl] of PAPERS) {
+                const ts = ps * dpi, tl = pl * dpi
+                const err = Math.max(Math.abs(short - ts) / ts, Math.abs(long - tl) / tl)
+                if (err <= bestErr && (err < bestErr || !bestDpi)) {
+                    bestErr = err
+                    bestDpi = dpi
+                }
+            }
+        }
+    }
+    const factor = bestDpi ? 72 / bestDpi : 72 / 96
     return [width * factor, height * factor]
 }
 
